@@ -104,7 +104,7 @@ services:
       # to the Deployment page through these bind mounts (see volumes below)
       CORTEX_TRANSFER_DIRS: /var/cortex/exports,/host/media,/host/mnt,/host/run/media
       CORTEX_VERSION: ${CORTEX_VERSION:-0.2.0}
-      CORTEX_INFRA_IMAGES: ${POSTGRES_IMAGE:-postgres:16.16-trixie},${REDIS_IMAGE:-redis:cortex-7.4.12-alpine},${PROMETHEUS_IMAGE:-prom/prometheus:v3.17.0-busybox},${NODE_EXPORTER_IMAGE:-prom/node-exporter:v1.8.2},${DCGM_EXPORTER_IMAGE:-nvidia/dcgm-exporter:3.3.9-3.6.1-ubuntu22.04},${CADVISOR_IMAGE:-gcr.io/cadvisor/cadvisor:v0.49.2}
+      CORTEX_INFRA_IMAGES: ${POSTGRES_IMAGE:-postgres:16.16-trixie},${REDIS_IMAGE:-redis:cortex-7.4.12-alpine},${PROMETHEUS_IMAGE:-prom/prometheus:cortex-3.17.0-r1},${NODE_EXPORTER_IMAGE:-prom/node-exporter:v1.8.2},${DCGM_EXPORTER_IMAGE:-nvidia/dcgm-exporter:3.3.9-3.6.1-ubuntu22.04},${CADVISOR_IMAGE:-gcr.io/cadvisor/cadvisor:v0.49.2}
       CORTEX_MODELS_DIR_HOST: ${CORTEX_MODELS_DIR:-/var/cortex/models}
       HF_CACHE_DIR_HOST: ${HF_CACHE_DIR:-/var/cortex/hf-cache}
       # --- engine images (defaults = versions.env = backend/src/config.py) ---
@@ -185,7 +185,7 @@ services:
     read_only: true
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
-    image: ${PROMETHEUS_IMAGE:-prom/prometheus:v3.17.0-busybox}
+    image: ${PROMETHEUS_IMAGE:-prom/prometheus:cortex-3.17.0-r1}
     volumes:
       - ./infra/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus_data:/prometheus

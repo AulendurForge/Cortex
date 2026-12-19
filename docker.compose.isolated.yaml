@@ -17,6 +17,7 @@ services:
     environment:
       POSTGRES_USER: cortex
       POSTGRES_DB: cortex
+      POSTGRES_INITDB_ARGS: "--locale-provider=icu --icu-locale=en-US"
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?supply a random hex password}
     tmpfs:
       - /tmp:rw,nosuid,nodev,noexec,size=128m,mode=1777
@@ -83,7 +84,7 @@ services:
 
   prometheus:
     <<: *hardened
-    image: ${PROMETHEUS_IMAGE:-prom/prometheus:v3.17.0-busybox}
+    image: ${PROMETHEUS_IMAGE:-prom/prometheus:${CORTEX_VERSION:?set a unique validation tag}}
     user: nobody
     volumes:
       - ./infra/prometheus/isolated.yml:/etc/prometheus/prometheus.yml:ro

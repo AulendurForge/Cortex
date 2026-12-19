@@ -87,14 +87,17 @@ help: ## Show this help message
 # Core container operations
 # ============================================================================
 
-# `make build PULL=1` refreshes base images; the default never pulls so offline hosts work.
+# `make build PULL=1` refreshes mutable base images. The first Prometheus build needs network access.
 BUILD_ARGS = $(if $(PULL),--pull,)
 
-build: ## Build gateway, frontend and the patched Redis image (PULL=1 to refresh base images)
+build: ## Build gateway, frontend, Redis and Prometheus (PULL=1 to refresh base images)
 	@echo "$(COLOR_BOLD)Building Cortex images (version $(CORTEX_VERSION))...$(COLOR_RESET)"
 	$(DOCKER_COMPOSE) build $(BUILD_ARGS) gateway frontend
 ifeq ($(REDIS_IMAGE),redis:cortex-7.4.12-alpine)
 	docker build $(BUILD_ARGS) -f infra/Dockerfile.redis -t $(REDIS_IMAGE) infra
+endif
+ifeq ($(PROMETHEUS_IMAGE),prom/prometheus:cortex-3.17.0-r1)
+	docker image inspect "$(PROMETHEUS_IMAGE)" >/dev/null 2>&1 || bash scripts/build-prometheus.sh "$(PROMETHEUS_IMAGE)"
 endif
 
 # Fail fast when a published port is held by something that is not one of our containers

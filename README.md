@@ -21,11 +21,14 @@ own infrastructure. Built and maintained by Aulendur Labs.
 ## Quick start (development)
 
 ```bash
-sudo apt-get install -y make docker.io docker-compose-plugin curl jq
+sudo apt-get install -y make docker.io docker-compose-v2 docker-buildx curl jq golang-go
 sudo mkdir -p /var/cortex/{models,hf-cache,exports} && sudo chown -R 1000:1000 /var/cortex
 cp .env.example .env          # optional: paths and ports
 make quick-start              # build + up; asks for the admin username/password once
 ```
+
+The first build requires a connected Linux x86-64 host with Go 1.21+ and
+several GiB of temporary space for the [local Prometheus build](docs/operations/production-deployment.md#prometheus-build).
 
 Open `http://<HOST_IP>:3001/login` (the IP is printed; do not use `localhost` from other
 devices), sign in with the credentials you chose (`make setup-admin` changes them), create an

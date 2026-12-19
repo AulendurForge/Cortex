@@ -9,6 +9,13 @@ endpoint. Use disposable credentials and synthetic test data. This setup checks
 fresh initialization. It cannot verify production volume upgrades, TLS termination,
 actual engine startup, transfer drives or bundle import and export.
 
+Use a fresh Alpine PostgreSQL data directory with ICU `en-US`. Alpine's default
+sorting of accented organization names differs from Debian's `en_US.utf8`.
+ICU matched Debian in an eight-name rehearsal. Test application-specific sorting
+and indexes before any migration. Keep existing production volumes on Debian.
+Changing initialization arguments cannot update an existing cluster.
+
+Check the [Prometheus build prerequisites](production-deployment.md#prometheus-build).
 Run these commands from the repository root in a fresh Bash shell. Keep the same
 shell for teardown so the project identifier and credentials remain available.
 
@@ -27,12 +34,17 @@ docker build -f infra/Dockerfile.postgres -t "postgres:$CORTEX_VERSION" infra
 docker build -f infra/Dockerfile.redis -t "redis:$CORTEX_VERSION" infra
 docker build -t "cortex-gateway:$CORTEX_VERSION" backend
 docker build --target prod -t "cortex-frontend:$CORTEX_VERSION" frontend
-isolated_compose up -d --no-build --wait --wait-timeout 120
+bash scripts/build-prometheus.sh "prom/prometheus:$CORTEX_VERSION"
+isolated_compose up -d --no-build --pull never --wait --wait-timeout 120
 curl -fsS http://127.0.0.1:23001/login >/dev/null
 curl -fsS http://127.0.0.1:28084/health
 isolated_compose exec -T redis redis-cli ping
 isolated_compose exec -T postgres psql -U cortex -Atc 'SELECT 1'
+# Expected order is a-10,alpha,Alpha,Beta,Éclair,Örebro,Zeta,π
+isolated_compose exec -T postgres psql -U cortex -Atc \
+  "SELECT string_agg(n, ',' ORDER BY n) FROM unnest(ARRAY['Éclair','Alpha','alpha','Örebro','Zeta','π','Beta','a-10']) n"
 isolated_compose exec -T prometheus wget -qO- http://127.0.0.1:9090/-/ready
+isolated_compose exec -T prometheus promtool check config /etc/prometheus/prometheus.yml
 export CORTEX_TEST_ADMIN_PASS="$ADMIN_BOOTSTRAP_PASSWORD"
 isolated_compose exec -T -e CORTEX_TEST_ADMIN_PASS -e CORTEX_TEST_REQUEST_DELAY=0.06 gateway \
   python -m pytest src/tests -m "not live" --ignore=src/tests/test_bundles_integration.py \

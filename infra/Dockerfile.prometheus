@@ -1,0 +1,20 @@
+# The build script supplies verified upstream assets, signed APKs and Go binaries.
+FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
+LABEL org.opencontainers.image.title="Prometheus (Cortex build)" \
+      org.opencontainers.image.version="3.17.0-cortex.1" \
+      org.opencontainers.image.source="https://github.com/prometheus/prometheus" \
+      org.opencontainers.image.revision="09044a3c117f4690a75518ae0ef591a9c7181939" \
+      org.opencontainers.image.licenses="Apache-2.0"
+RUN --mount=type=bind,source=apks,target=/apk \
+    apk add --no-network --repositories-file /dev/null /apk/*.apk && \
+    install -d -o nobody -g nobody -m 0775 /prometheus
+COPY prometheus promtool /bin/
+COPY prometheus.yml /etc/prometheus/prometheus.yml
+COPY LICENSE NOTICE /
+USER nobody
+WORKDIR /prometheus
+EXPOSE 9090
+VOLUME ["/prometheus"]
+HEALTHCHECK --interval=10s --timeout=5s CMD ["wget", "-qO-", "http://127.0.0.1:9090/-/ready"]
+ENTRYPOINT ["/bin/prometheus"]
+CMD ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus"]

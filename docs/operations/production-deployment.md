@@ -17,6 +17,28 @@ sudo usermod -aG docker <deploy-user>
 NVIDIA driver >= 580 (default vLLM image) or >= 550 with `VLLM_IMAGE=vllm/vllm-openai:v0.28.0-cu129`;
 NVIDIA Container Toolkit installed; `docker run --rm --gpus all <image> nvidia-smi` works.
 
+### Prometheus build
+
+The default local image `prom/prometheus:cortex-3.17.0-r1` is built once by
+`make build` on a connected Linux x86-64 host. Install Go 1.21+ with automatic
+toolchain downloads, Bash, jq, curl, GNU coreutils, tar, gzip and Docker BuildKit.
+Reserve at least 8 GiB of temporary space. Use an absolute `TMPDIR` on a large
+filesystem. Offline bundles carry the finished image. To rebuild separately,
+supply an unused tag, for example `bash scripts/build-prometheus.sh prom/prometheus:validation-local`.
+
+The script checks the Go module for [Prometheus 3.17.0](https://github.com/prometheus/prometheus/releases/tag/v3.17.0)
+against its commit and module checksum. It embeds both official UI builds from
+the SHA-256 pinned web archive. Go 1.27.5 builds `prometheus` and `promtool`
+with `x/net` 0.64.0 and `x/crypto` 0.60.0 using the upstream release timestamp.
+The pinned Alpine base installs signed BusyBox updates with a network-disabled
+build step. The image runs as `nobody` and uses `wget` for readiness.
+
+This is a Cortex-maintained build. When dependencies or release assets change,
+review the pins and checksums, use a new image tag and repeat validation.
+If a pinned APK has rotated out of the repository, restore the exact verified
+file from a trusted archive or review a newer build before changing its pin.
+Use `PROMETHEUS_IMAGE` to select another validated image.
+
 ## 2. Configuration
 
 ```bash
