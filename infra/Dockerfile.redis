@@ -1,0 +1,4 @@
+# Refresh security fixes on the pinned Redis 7 Alpine branch.
+ARG BASE_IMAGE=redis:7.4.12-alpine
+FROM ${BASE_IMAGE}
+RUN apk upgrade --no-cache

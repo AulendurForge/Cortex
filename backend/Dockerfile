@@ -42,6 +42,8 @@ RUN if [ -n "${PIP_FIND_LINKS}" ]; then \
     && rm -rf /wheels
 
 FROM deps AS final
+# Check the resolved dependencies, then leave the installer and its vendored tools in deps.
+RUN python -m pip check && python -m pip uninstall -y pip
 COPY src ./src
 COPY alembic ./alembic
 COPY alembic.ini ./alembic.ini

@@ -12,7 +12,7 @@ x-hardened: &hardened
 services:
   postgres:
     <<: *hardened
-    image: ${POSTGRES_IMAGE:-postgres:16.16-alpine3.25}
+    image: ${POSTGRES_IMAGE:-postgres:${CORTEX_VERSION:?set a unique validation tag}}
     user: postgres
     environment:
       POSTGRES_USER: cortex
@@ -29,7 +29,7 @@ services:
 
   redis:
     <<: *hardened
-    image: ${REDIS_IMAGE:-redis:7.4.12-alpine}
+    image: ${REDIS_IMAGE:-redis:${CORTEX_VERSION:?set a unique validation tag}}
     user: redis
     command: ["redis-server", "--save", "60", "1", "--appendonly", "yes", "--maxmemory", "512mb", "--maxmemory-policy", "allkeys-lru"]
     volumes: [redis_data:/data]

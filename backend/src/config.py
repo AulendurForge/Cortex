@@ -63,7 +63,7 @@ class Settings(BaseSettings):
     POSTGRES_DB: str = "cortex"
 
     @model_validator(mode="after")
-    def database_url(self):
+    def assemble_database_url(self):
         if not self.DATABASE_URL:
             self.DATABASE_URL = URL.create(
                 "postgresql+asyncpg", username=self.POSTGRES_USER,

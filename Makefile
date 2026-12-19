@@ -90,9 +90,12 @@ help: ## Show this help message
 # `make build PULL=1` refreshes base images; the default never pulls so offline hosts work.
 BUILD_ARGS = $(if $(PULL),--pull,)
 
-build: ## Build the gateway and frontend images (PULL=1 to refresh base images)
+build: ## Build gateway, frontend and the patched Redis image (PULL=1 to refresh base images)
 	@echo "$(COLOR_BOLD)Building Cortex images (version $(CORTEX_VERSION))...$(COLOR_RESET)"
 	$(DOCKER_COMPOSE) build $(BUILD_ARGS) gateway frontend
+ifeq ($(REDIS_IMAGE),redis:cortex-7.4.12-alpine)
+	docker build $(BUILD_ARGS) -f infra/Dockerfile.redis -t $(REDIS_IMAGE) infra
+endif
 
 # Fail fast when a published port is held by something that is not one of our containers
 # (Cockpit uses 9090, a host node_exporter 9100, ...); compose would otherwise abort half-way through `up`.

@@ -74,6 +74,9 @@ fi
 
 # Cortex images are never pulled: build them here if missing
 need_build=0; need_deps=0
+if [[ "$REDIS_IMAGE" == redis:cortex-* ]]; then
+    docker image inspect "$REDIS_IMAGE" >/dev/null 2>&1 || need_build=1
+fi
 for img in "cortex-gateway:${CORTEX_VERSION}" "cortex-frontend:${CORTEX_VERSION}"; do docker image inspect "$img" >/dev/null 2>&1 || need_build=1; done
 for img in "cortex-gateway-deps:${CORTEX_VERSION}" "cortex-frontend-deps:${CORTEX_VERSION}"; do docker image inspect "$img" >/dev/null 2>&1 || need_deps=1; done
 if [ "$need_build$need_deps" != "00" ] && [ "${SKIP_BUILD:-0}" = "1" ]; then
@@ -91,7 +94,7 @@ for entry in "${IMAGES[@]}"; do
     IFS='|' read -r img role crit purpose <<< "$entry"
     out="$(file_for "$img").tar"
     echo -e "${BLUE}${img}${NC}"
-    if [[ "$img" == cortex-* ]]; then
+    if [[ "$img" == cortex-* || "$img" == redis:cortex-* ]]; then
         echo "  local build (not pulled)"
     else
         echo -n "  pulling... "

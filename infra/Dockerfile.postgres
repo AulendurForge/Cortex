@@ -1,0 +1,12 @@
+# For the fresh Alpine validation volume only. Keep existing Debian volumes on Debian.
+ARG BASE_IMAGE=postgres:16.16-alpine3.25
+FROM ${BASE_IMAGE}
+# Use Alpine's maintained privilege drop utility in the stock entrypoint.
+# Check the expected command before replacing the bundled Go helper.
+RUN apk upgrade --no-cache \
+    && apk add --no-cache su-exec \
+    && test -x /sbin/su-exec \
+    && grep -q 'exec gosu postgres ' /usr/local/bin/docker-entrypoint.sh \
+    && sed -i 's|exec gosu postgres |exec /sbin/su-exec postgres |' /usr/local/bin/docker-entrypoint.sh \
+    && rm /usr/local/bin/su-exec /usr/local/bin/gosu \
+    && test "$(/sbin/su-exec postgres id -u)" = 70

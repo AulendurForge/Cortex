@@ -23,6 +23,8 @@ unset POSTGRES_IMAGE REDIS_IMAGE PROMETHEUS_IMAGE COMPOSE_PROFILES
 isolated_compose() {
   docker compose --env-file /dev/null -p "$CORTEX_VERSION" -f docker.compose.isolated.yaml "$@"
 }
+docker build -f infra/Dockerfile.postgres -t "postgres:$CORTEX_VERSION" infra
+docker build -f infra/Dockerfile.redis -t "redis:$CORTEX_VERSION" infra
 docker build -t "cortex-gateway:$CORTEX_VERSION" backend
 docker build --target prod -t "cortex-frontend:$CORTEX_VERSION" frontend
 isolated_compose up -d --no-build --wait --wait-timeout 120

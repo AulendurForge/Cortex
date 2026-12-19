@@ -37,6 +37,11 @@ For an initialized PostgreSQL volume, supply the existing role password and coor
 any rotation with the database administrator. The image only sets a password during
 initialization. Preserve the Debian PostgreSQL volume and take a tested backup before
 upgrading. Test Prometheus 3 against a copy of your monitoring data before switching.
+The default Redis tag is a local build of the Redis 7 Alpine image with distribution
+updates. Run `make build ENV=prod` on the connected build host before deploying or
+exporting it. Use a custom `REDIS_IMAGE` to supply your own build. The gateway keeps
+pip in the dependency stage only. The online frontend build refreshes Alpine packages,
+so an offline rebuild from a previous Node base requires a separate image scan.
 Rebuild dependency images and wheelhouses for Alpine Linux (musllinux) before offline
 deployment. The host-integrated gateway still starts with elevated privileges to join
 the Docker socket group, then requires a successful privilege drop. Access to the host

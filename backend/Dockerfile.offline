@@ -5,6 +5,7 @@
 ARG DEPS_IMAGE=cortex-gateway-deps:dev
 FROM ${DEPS_IMAGE}
 WORKDIR /app
+RUN python -m pip check && python -m pip uninstall -y pip
 COPY src ./src
 COPY alembic ./alembic
 COPY alembic.ini ./alembic.ini

@@ -31,6 +31,7 @@ RUN npm run build
 # prod: minimal runtime, non-root
 # ---------------------------------------------------------------------------
 FROM ${NODE_IMAGE} AS prod
+RUN apk upgrade --no-cache
 # Standalone server runs directly with Node. Keep package managers in build stages only.
 RUN rm -rf /usr/local/lib/node_modules /opt/yarn-* /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/yarn /usr/local/bin/yarnpkg /usr/local/bin/corepack
 WORKDIR /app

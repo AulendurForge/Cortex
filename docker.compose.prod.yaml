@@ -47,7 +47,7 @@ services:
   redis:
     <<: [*restart, *logging]
     security_opt: [no-new-privileges:true]
-    image: ${REDIS_IMAGE:-redis:7.4.12-alpine}
+    image: ${REDIS_IMAGE:-redis:cortex-7.4.12-alpine}
     command: ["redis-server", "--save", "60", "1", "--appendonly", "yes", "--maxmemory", "${REDIS_MAXMEMORY:-512mb}", "--maxmemory-policy", "allkeys-lru"]
     healthcheck: { test: ["CMD", "redis-cli", "ping"], interval: 5s, timeout: 3s, retries: 10 }
     volumes:
@@ -104,7 +104,7 @@ services:
       # to the Deployment page through these bind mounts (see volumes below)
       CORTEX_TRANSFER_DIRS: /var/cortex/exports,/host/media,/host/mnt,/host/run/media
       CORTEX_VERSION: ${CORTEX_VERSION:-0.2.0}
-      CORTEX_INFRA_IMAGES: ${POSTGRES_IMAGE:-postgres:16.16-trixie},${REDIS_IMAGE:-redis:7.4.12-alpine},${PROMETHEUS_IMAGE:-prom/prometheus:v3.17.0-busybox},${NODE_EXPORTER_IMAGE:-prom/node-exporter:v1.8.2},${DCGM_EXPORTER_IMAGE:-nvidia/dcgm-exporter:3.3.9-3.6.1-ubuntu22.04},${CADVISOR_IMAGE:-gcr.io/cadvisor/cadvisor:v0.49.2}
+      CORTEX_INFRA_IMAGES: ${POSTGRES_IMAGE:-postgres:16.16-trixie},${REDIS_IMAGE:-redis:cortex-7.4.12-alpine},${PROMETHEUS_IMAGE:-prom/prometheus:v3.17.0-busybox},${NODE_EXPORTER_IMAGE:-prom/node-exporter:v1.8.2},${DCGM_EXPORTER_IMAGE:-nvidia/dcgm-exporter:3.3.9-3.6.1-ubuntu22.04},${CADVISOR_IMAGE:-gcr.io/cadvisor/cadvisor:v0.49.2}
       CORTEX_MODELS_DIR_HOST: ${CORTEX_MODELS_DIR:-/var/cortex/models}
       HF_CACHE_DIR_HOST: ${HF_CACHE_DIR:-/var/cortex/hf-cache}
       # --- engine images (defaults = versions.env = backend/src/config.py) ---
