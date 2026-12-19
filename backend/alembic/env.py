@@ -15,6 +15,7 @@ BACKEND_DIR = os.path.abspath(os.path.join(CURRENT_DIR, ".."))
 if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
 
+from src.config import get_settings  # noqa: E402
 from src.models import Base  # noqa: E402
 
 config = context.config
@@ -22,7 +23,7 @@ config = context.config
 if config.get_main_option("sqlalchemy.url", None) in (None, ""):
     config.set_main_option(
         "sqlalchemy.url",
-        os.getenv("DATABASE_URL", "postgresql+asyncpg://cortex:cortex@127.0.0.1:15432/cortex"),
+        get_settings().DATABASE_URL.replace("%", "%%"),
     )
 
 if config.config_file_name is not None and not config.attributes.get("configure_logger") is False:

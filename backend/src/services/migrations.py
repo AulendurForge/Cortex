@@ -24,7 +24,7 @@ def _alembic_config(database_url: str) -> Config:
     here = os.path.dirname(os.path.abspath(__file__))
     cfg = Config()
     cfg.set_main_option("script_location", os.path.abspath(os.path.join(here, "..", "..", "alembic")))
-    cfg.set_main_option("sqlalchemy.url", database_url)
+    cfg.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
     cfg.attributes["configure_logger"] = False
     return cfg
 

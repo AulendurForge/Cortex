@@ -8,6 +8,7 @@ import time
 from datetime import datetime
 from typing import Any, List, Optional
 
+from docker.errors import DockerException
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import delete, select
 
@@ -298,8 +299,14 @@ async def _dry_run(m: Model) -> dict[str, Any]:
     warnings = [{"severity": w.severity, "category": w.category, "title": w.title, "message": w.message, "fix": w.fix} for w in extra.warnings]
     warnings += [{"severity": i["severity"], "category": "config", "title": i.get("field") or "Configuration", "message": i["message"], "fix": i.get("fix")} for i in issues]
     image = adapter.image(m, settings)
-    cached = await asyncio.to_thread(dm.image_is_cached, image)
-    if not cached:
+    try:
+        cached = await asyncio.to_thread(dm.image_is_cached, image)
+    except DockerException:
+        # A dry run can validate flags without access to the engine.
+        cached = None
+        warnings.append({"severity": "warning", "category": "image", "title": "Image status unknown",
+                         "message": "Cannot inspect the Docker image cache.", "fix": "Check engine access before starting"})
+    if cached is False:
         warnings.append({"severity": "warning", "category": "image", "title": "Engine image not cached",
                          "message": f"{image} will be pulled on first start (or fail in offline mode)", "fix": "Pre-load the image"})
     has_errors = any(w["severity"] == "error" for w in warnings)

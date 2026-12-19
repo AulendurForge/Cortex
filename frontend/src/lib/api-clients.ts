@@ -36,7 +36,8 @@ export function getGatewayBaseUrl(): string {
   return 'http://localhost:8084';
 }
 
-/** RFC 4122 v4 id, with fallbacks for environments without Web Crypto. */
+// A last-resort correlation ID for old clients. Never used for authentication.
+let requestSequence = 0;
 export function safeUuid(): string {
   const c = (globalThis as { crypto?: Crypto }).crypto;
   try {
@@ -50,9 +51,7 @@ export function safeUuid(): string {
       return `${h.substring(0, 8)}-${h.substring(8, 12)}-${h.substring(12, 16)}-${h.substring(16, 20)}-${h.substring(20)}`;
     }
   } catch { /* fall through */ }
-  const rnd = Math.random().toString(16).slice(2);
-  const t = Date.now().toString(16);
-  return `${t}-${rnd}-${t}`.slice(0, 36);
+  return `local-${Date.now().toString(16)}-${(++requestSequence).toString(16)}`;
 }
 
 type ErrorBody = { error?: { code?: unknown; message?: unknown; request_id?: unknown } | string; detail?: unknown; message?: unknown; request_id?: unknown };

@@ -5,12 +5,13 @@
 ARG DEPS_IMAGE=cortex-gateway-deps:dev
 FROM ${DEPS_IMAGE}
 WORKDIR /app
-COPY --chown=cortex:cortex src ./src
-COPY --chown=cortex:cortex alembic ./alembic
-COPY --chown=cortex:cortex alembic.ini ./alembic.ini
-COPY --chown=cortex:cortex pytest.ini conftest.py ./
+COPY src ./src
+COPY alembic ./alembic
+COPY alembic.ini ./alembic.ini
+COPY pytest.ini conftest.py ./
 COPY entrypoint.sh ./entrypoint.sh
-RUN chmod +x ./entrypoint.sh && mkdir -p /var/cortex && chown cortex:cortex /var/cortex
+RUN chmod +x ./entrypoint.sh && install -d -o cortex -g cortex /var/cortex /var/cortex/models /var/cortex/exports /var/cortex/hf-cache
+USER cortex
 EXPOSE 8084
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=5 \
     CMD curl -fsS http://127.0.0.1:8084/health || exit 1

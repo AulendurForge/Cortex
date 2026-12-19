@@ -3,7 +3,7 @@
 # and build the current source without touching the network:
 #   make build-offline            (docker build --network none -f Dockerfile.offline ...)
 ARG DEPS_IMAGE=cortex-frontend-deps:dev
-ARG NODE_IMAGE=node:22-alpine
+ARG NODE_IMAGE=node:22.24.0-alpine
 
 # dev target: hot-reload server for docker.compose.dev.yaml (source is bind-mounted over /app)
 FROM ${DEPS_IMAGE} AS dev
@@ -19,11 +19,13 @@ COPY . .
 RUN npm run build
 
 FROM ${NODE_IMAGE} AS prod
+# Standalone server runs directly with Node. Keep package managers in build stages only.
+RUN rm -rf /usr/local/lib/node_modules /opt/yarn-* /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/yarn /usr/local/bin/yarnpkg /usr/local/bin/corepack
 WORKDIR /app
 ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PORT=3001 HOSTNAME=0.0.0.0
 # `output: 'standalone'` emits a minimal server with only the modules it needs
-COPY --from=build --chown=node:node /app/.next/standalone ./
-COPY --from=build --chown=node:node /app/.next/static ./.next/static
+COPY --from=build /app/.next/standalone ./
+COPY --from=build /app/.next/static ./.next/static
 USER node
 EXPOSE 3001
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=5 \

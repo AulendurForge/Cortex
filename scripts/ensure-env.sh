@@ -31,6 +31,19 @@ if [ -z "$(env_get SESSION_SECRET)" ]; then
     echo -e "${GREEN}generated SESSION_SECRET${NC}"
 fi
 
+# An initialized volume ignores POSTGRES_PASSWORD. Never silently rotate its client credential.
+if [ -z "$(env_get POSTGRES_PASSWORD)" ]; then
+    if [ -z "${POSTGRES_PASSWORD:-}" ]; then
+        volumes=$(docker volume ls --format '{{.Name}}')
+        if grep -Fxq "${COMPOSE_PROJECT_NAME:-cortex}_postgres_data" <<<"$volumes"; then
+            echo "Existing database detected. Set POSTGRES_PASSWORD to match its role before upgrading." >&2
+            exit 1
+        fi
+        POSTGRES_PASSWORD=$(random_hex)
+    fi
+    env_set POSTGRES_PASSWORD "$POSTGRES_PASSWORD"; changed=1
+fi
+
 # --- first admin --------------------------------------------------------------------------
 file_user=$(env_get ADMIN_BOOTSTRAP_USERNAME); file_pass=$(env_get ADMIN_BOOTSTRAP_PASSWORD)
 if [ -z "$file_user" ] || [ -z "$file_pass" ]; then

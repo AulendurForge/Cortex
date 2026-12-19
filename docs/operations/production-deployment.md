@@ -23,14 +23,25 @@ NVIDIA Container Toolkit installed; `docker run --rm --gpus all <image> nvidia-s
 cp .env.example .env
 ```
 
-Set at least the four required variables (compose refuses to start without them):
+Set these five required variables. Save the generated values in the protected environment file.
 
 ```bash
 INTERNAL_VLLM_API_KEY=$(openssl rand -hex 32)   # gateway <-> model containers
+POSTGRES_PASSWORD=$(openssl rand -hex 32)       # new databases only
 SESSION_SECRET=$(openssl rand -hex 32)          # signs admin session cookies
 ADMIN_BOOTSTRAP_PASSWORD=<strong password>      # first admin; only used while no admin exists
 CORS_ALLOW_ORIGINS=https://cortex.example.com   # the exact UI origin(s), never *
 ```
+
+For an initialized PostgreSQL volume, supply the existing role password and coordinate
+any rotation with the database administrator. The image only sets a password during
+initialization. Preserve the Debian PostgreSQL volume and take a tested backup before
+upgrading. Test Prometheus 3 against a copy of your monitoring data before switching.
+Rebuild dependency images and wheelhouses for Alpine Linux (musllinux) before offline
+deployment. The host-integrated gateway still starts with elevated privileges to join
+the Docker socket group, then requires a successful privilege drop. Access to the host
+daemon remains highly privileged. See [isolated validation](isolated-validation.md)
+for the separate five-service test configuration and its limitations.
 
 Other production defaults in the compose file: `GATEWAY_DEV_ALLOW_ALL_KEYS=false`,
 `SESSION_COOKIE_SECURE=true` (set `false` only if you really serve the UI over plain http),

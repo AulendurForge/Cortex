@@ -4,7 +4,7 @@
 # 1. Adds the detected host IP to CORS_ALLOW_ORIGINS when the list is localhost-only
 #    (HOST_IP is normally provided by the Makefile; detection is the standalone-compose fallback).
 # 2. Drops privileges to the `cortex` user, joining the group that owns /var/run/docker.sock.
-#    Falls back to root (with a warning) when that cannot be done safely.
+#    Fails closed if privilege setup fails.
 # 3. Starts uvicorn. Alembic migrations run inside the app at startup.
 set -uo pipefail
 
@@ -30,7 +30,7 @@ fi
 
 FRONTEND_PORT="${FRONTEND_PORT:-3001}"
 CURRENT_CORS="${CORS_ALLOW_ORIGINS:-}"
-if [[ "$DETECTED_IP" != "localhost" && "$CURRENT_CORS" != *"$DETECTED_IP"* && "$CURRENT_CORS" != *"*"* ]]; then
+if [[ "${AUTO_DETECT_CORS:-true}" == "true" && "$DETECTED_IP" != "localhost" && "$CURRENT_CORS" != *"$DETECTED_IP"* && "$CURRENT_CORS" != *"*"* ]]; then
     if [[ -z "$CURRENT_CORS" ]]; then
         export CORS_ALLOW_ORIGINS="http://${DETECTED_IP}:${FRONTEND_PORT},http://localhost:${FRONTEND_PORT},http://127.0.0.1:${FRONTEND_PORT}"
     else
@@ -43,7 +43,7 @@ fi
 UVICORN=(uvicorn src.main:app --host 0.0.0.0 --port 8084)
 
 drop_privileges() {
-    # Returns 0 (and execs) when the gateway can run as `cortex`; returns 1 to stay root.
+    # Returns 0 (and execs) when the gateway can run as `cortex`; returns 1 on failure.
     command -v setpriv >/dev/null 2>&1 || { log "setpriv not available"; return 1; }
     id cortex >/dev/null 2>&1 || { log "user 'cortex' missing from the image"; return 1; }
     local uid gid groups_arg="--clear-groups"
@@ -55,7 +55,7 @@ drop_privileges() {
         if [[ -n "$sock_gid" && "$sock_gid" != "0" ]]; then
             groups_arg="--groups=${sock_gid}"
         else
-            log "docker.sock is owned by gid 0: cannot grant it to a non-root user, staying root"
+            log "docker.sock is owned by gid 0: cannot grant it to a non-root user"
             log "(fix on the host: chgrp docker /var/run/docker.sock)"
             return 1
         fi
@@ -93,7 +93,7 @@ drop_privileges() {
 }
 
 if [[ "$(id -u)" -eq 0 && "${CORTEX_RUN_AS_ROOT:-false}" != "true" ]]; then
-    drop_privileges || log "WARNING: running as root (set CORTEX_RUN_AS_ROOT=true to silence this)"
+    drop_privileges || { log "Cannot drop privileges, refusing to start"; exit 1; }
 fi
 
 # --- 3. run ------------------------------------------------------------------

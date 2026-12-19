@@ -1,0 +1,10 @@
+global:
+  scrape_interval: 5s
+scrape_configs:
+  - job_name: gateway
+    static_configs:
+      - targets: ['gateway:8084']
+  - job_name: cortex-models
+    http_sd_configs:
+      - url: http://gateway:8084/prometheus/sd
+        refresh_interval: 15s

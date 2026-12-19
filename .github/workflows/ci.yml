@@ -17,20 +17,6 @@ jobs:
   backend-unit:
     name: Backend unit tests
     runs-on: ubuntu-latest
-    # Postgres is only needed by tests that open a session; unit tests use it when present.
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_USER: cortex
-          POSTGRES_PASSWORD: cortex
-          POSTGRES_DB: cortex
-        ports: ["5432:5432"]
-        options: >-
-          --health-cmd "pg_isready -U cortex"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
     defaults:
       run:
         working-directory: backend
@@ -45,17 +31,29 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
+      - name: Start an isolated database with a per-run credential
+        run: |
+          export POSTGRES_PASSWORD="$(openssl rand -hex 32)"
+          echo "::add-mask::$POSTGRES_PASSWORD"
+          docker run --detach --rm --name cortex-ci-db --publish 127.0.0.1::5432 \
+            --env POSTGRES_USER=cortex --env POSTGRES_PASSWORD postgres:16.16-trixie
+          port=$(docker port cortex-ci-db 5432/tcp | cut -d: -f2)
+          echo "POSTGRES_PASSWORD=$POSTGRES_PASSWORD" >> "$GITHUB_ENV"
+          echo "POSTGRES_HOST=127.0.0.1" >> "$GITHUB_ENV"
+          echo "POSTGRES_PORT=$port" >> "$GITHUB_ENV"
+          timeout 60 bash -c 'until docker exec cortex-ci-db pg_isready -h 127.0.0.1 -U cortex; do sleep 1; done'
       - name: Alembic migrations apply to an empty database
-        env:
-          DATABASE_URL: postgresql+asyncpg://cortex:cortex@127.0.0.1:5432/cortex
-        run: python -c "from src.services.migrations import run_migrations; import os; run_migrations(os.environ['DATABASE_URL'])"
+        run: python -c "from src.services.migrations import run_migrations; from src.config import get_settings; run_migrations(get_settings().DATABASE_URL)"
       - name: Unit tests
         env:
-          DATABASE_URL: postgresql+asyncpg://cortex:cortex@127.0.0.1:5432/cortex
           CORTEX_MODELS_DIR: /tmp/cortex-models
         run: |
           mkdir -p /tmp/cortex-models
           python -m pytest -q -m "not live and not integration"
+
+      - name: Remove test database
+        if: always()
+        run: docker rm -f -v cortex-ci-db
 
   frontend:
     name: Frontend typecheck, tests, build
@@ -116,6 +114,7 @@ jobs:
           ADMIN_BOOTSTRAP_PASSWORD: ci-only
           CORS_ALLOW_ORIGINS: https://cortex.example.com
         run: |
+          export POSTGRES_PASSWORD="$(openssl rand -hex 32)"
           docker compose -f docker.compose.dev.yaml config -q
           docker compose -f docker.compose.prod.yaml config -q
       - name: Shell scripts parse

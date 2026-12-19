@@ -1,7 +1,7 @@
 # Cortex admin UI.
 #   dev  target: `next dev` with the source bind-mounted (docker.compose.dev.yaml)
 #   prod target: `next build` + `next start` (docker.compose.prod.yaml)
-ARG NODE_IMAGE=node:22-alpine
+ARG NODE_IMAGE=node:22.24.0-alpine
 
 # ---------------------------------------------------------------------------
 # deps: install once, shared by both targets
@@ -9,7 +9,7 @@ ARG NODE_IMAGE=node:22-alpine
 FROM ${NODE_IMAGE} AS deps
 WORKDIR /app
 COPY package*.json ./
-RUN npm ci
+RUN npm ci --no-fund --no-audit
 
 # ---------------------------------------------------------------------------
 # dev: hot reload (source is bind-mounted over /app by compose)
@@ -31,11 +31,13 @@ RUN npm run build
 # prod: minimal runtime, non-root
 # ---------------------------------------------------------------------------
 FROM ${NODE_IMAGE} AS prod
+# Standalone server runs directly with Node. Keep package managers in build stages only.
+RUN rm -rf /usr/local/lib/node_modules /opt/yarn-* /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/yarn /usr/local/bin/yarnpkg /usr/local/bin/corepack
 WORKDIR /app
 ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PORT=3001 HOSTNAME=0.0.0.0
 # `output: 'standalone'` emits a minimal server with only the modules it needs
-COPY --from=build --chown=node:node /app/.next/standalone ./
-COPY --from=build --chown=node:node /app/.next/static ./.next/static
+COPY --from=build /app/.next/standalone ./
+COPY --from=build /app/.next/static ./.next/static
 USER node
 EXPOSE 3001
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=5 \

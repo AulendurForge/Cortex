@@ -1,0 +1,101 @@
+# Standalone, disposable validation deployment. Never merge with dev or prod.
+# See docs/operations/isolated-validation.md for scope and prerequisites.
+name: cortex-isolated
+
+x-hardened: &hardened
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs: ["/tmp:rw,nosuid,nodev,noexec,size=128m,mode=1777"]
+  pids_limit: 256
+
+services:
+  postgres:
+    <<: *hardened
+    image: ${POSTGRES_IMAGE:-postgres:16.16-alpine3.25}
+    user: postgres
+    environment:
+      POSTGRES_USER: cortex
+      POSTGRES_DB: cortex
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?supply a random hex password}
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=128m,mode=1777
+      - /var/run/postgresql:rw,nosuid,nodev,noexec,size=256m,uid=70,gid=70
+    volumes: [postgres_data:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "cortex"]
+      interval: 5s
+      retries: 10
+
+  redis:
+    <<: *hardened
+    image: ${REDIS_IMAGE:-redis:7.4.12-alpine}
+    user: redis
+    command: ["redis-server", "--save", "60", "1", "--appendonly", "yes", "--maxmemory", "512mb", "--maxmemory-policy", "allkeys-lru"]
+    volumes: [redis_data:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+
+  gateway:
+    <<: *hardened
+    image: cortex-gateway:${CORTEX_VERSION:?set a unique validation tag}
+    user: cortex
+    ports: ["127.0.0.1:${ISOLATED_GATEWAY_PORT:-28084}:8084"]
+    environment:
+      GATEWAY_DEV_ALLOW_ALL_KEYS: "false"
+      INTERNAL_VLLM_API_KEY: ${INTERNAL_VLLM_API_KEY:?supply a disposable key}
+      SESSION_SECRET: ${SESSION_SECRET:?supply a disposable secret}
+      ADMIN_BOOTSTRAP_USERNAME: admin
+      ADMIN_BOOTSTRAP_PASSWORD: ${ADMIN_BOOTSTRAP_PASSWORD:?supply a disposable password}
+      AUTO_DETECT_CORS: "false"
+      CORS_ALLOW_ORIGINS: http://127.0.0.1:${ISOLATED_UI_PORT:-23001}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: cortex
+      POSTGRES_DB: cortex
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      REDIS_URL: redis://redis:6379/0
+      PROMETHEUS_URL: http://prometheus:9090
+      PROMETHEUS_SCRAPE_HOST: gateway:8084
+      CORTEX_TRANSFER_DIRS: /var/cortex/exports
+      VLLM_GEN_URLS: ""
+      VLLM_EMB_URLS: ""
+      OFFLINE_MODE: "true"
+      REQUIRE_IMAGE_PRECACHE: "true"
+      RATE_LIMIT_ENABLED: "true"
+      CONCURRENCY_LIMIT_ENABLED: "true"
+      CORTEX_VERSION: ${CORTEX_VERSION}
+    volumes: [gateway_data:/var/cortex]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  frontend:
+    <<: *hardened
+    image: cortex-frontend:${CORTEX_VERSION}
+    user: node
+    ports: ["127.0.0.1:${ISOLATED_UI_PORT:-23001}:3001"]
+    environment:
+      CORTEX_GATEWAY_URL: http://127.0.0.1:${ISOLATED_GATEWAY_PORT:-28084}
+    depends_on:
+      gateway: { condition: service_healthy }
+
+  prometheus:
+    <<: *hardened
+    image: ${PROMETHEUS_IMAGE:-prom/prometheus:v3.17.0-busybox}
+    user: nobody
+    volumes:
+      - ./infra/prometheus/isolated.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus", "--storage.tsdb.retention.time=1d"]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9090/-/ready"]
+      interval: 5s
+      retries: 10
+
+volumes:
+  postgres_data:
+  redis_data:
+  gateway_data:
+  prometheus_data:

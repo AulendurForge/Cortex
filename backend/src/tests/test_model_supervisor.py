@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import uuid
 
 import pytest
+
+from src.config import get_settings
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -24,7 +25,7 @@ from src.state import MODEL_REGISTRY
 
 pytestmark = pytest.mark.integration
 
-_BASE_URL = os.environ.get("DATABASE_URL", "postgresql+asyncpg://cortex:cortex@127.0.0.1:15432/cortex")
+_BASE_URL = get_settings().DATABASE_URL
 # A dedicated database so these tests never race the live gateway's own supervisor.
 DATABASE_URL = _BASE_URL.rsplit("/", 1)[0] + "/cortex_test"
 

@@ -1,5 +1,7 @@
 from functools import lru_cache
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings
+from sqlalchemy import URL
 from typing import List
 
 class Settings(BaseSettings):
@@ -53,7 +55,23 @@ class Settings(BaseSettings):
     CORS_ALLOW_ORIGINS: str = "http://localhost:3001,http://127.0.0.1:3001"  # Override via env
     SECURITY_HEADERS_ENABLED: bool = True
     # Database
-    DATABASE_URL: str = "postgresql+asyncpg://cortex:cortex@postgres:5432/cortex"
+    DATABASE_URL: str = Field(default="", repr=False)
+    POSTGRES_USER: str = "cortex"
+    POSTGRES_PASSWORD: str = Field(default="", repr=False)
+    POSTGRES_HOST: str = "postgres"
+    POSTGRES_PORT: int = 5432
+    POSTGRES_DB: str = "cortex"
+
+    @model_validator(mode="after")
+    def database_url(self):
+        if not self.DATABASE_URL:
+            self.DATABASE_URL = URL.create(
+                "postgresql+asyncpg", username=self.POSTGRES_USER,
+                password=self.POSTGRES_PASSWORD or None, host=self.POSTGRES_HOST,
+                port=self.POSTGRES_PORT, database=self.POSTGRES_DB,
+            ).render_as_string(hide_password=False)
+        return self
+
     # Admin bootstrap
     ADMIN_BOOTSTRAP_USERNAME: str = ""
     ADMIN_BOOTSTRAP_PASSWORD: str = ""

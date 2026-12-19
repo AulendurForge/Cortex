@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import time
 from dataclasses import dataclass, asdict
 from typing import Any, Dict, List
@@ -184,6 +185,14 @@ def _export_postgres_dump_sync(*, db_path: str, log) -> None:
             if chunk:
                 f.write(chunk)
     log(f"[db] wrote dump: {db_path}")
+
+
+def _restore_directory(pg) -> str:
+    result = pg.exec_run(["mktemp", "-d", "/var/run/postgresql/cortex-restore.XXXXXXXXXX"])
+    directory = result.output.decode().strip()
+    if result.exit_code or not re.fullmatch(r"/var/run/postgresql/cortex-restore\.[a-zA-Z0-9]{10}", directory):
+        raise RuntimeError("Cannot create private database restore directory")
+    return directory
 
 
 def _find_postgres_container():
@@ -359,48 +368,12 @@ async def _run_database_restore_job(
             dump_content = f.read()
         log(f"Read dump file: {len(dump_content)} bytes")
         
-        # Strip \restrict and \unrestrict commands for compatibility
-        # These are PostgreSQL 16 security features that may cause issues
-        import re
-        original_len = len(dump_content)
-        dump_content = re.sub(r'^\\restrict\s+\S+\s*$', '', dump_content, flags=re.MULTILINE)
-        dump_content = re.sub(r'^\\unrestrict\s+\S+\s*$', '', dump_content, flags=re.MULTILINE)
-        if len(dump_content) != original_len:
-            log("Stripped \\restrict/\\unrestrict commands for compatibility")
-        
-        # If drop_existing, we need to drop all tables first
-        if drop_existing:
-            set_step("dropping_existing", 0.40)
-            log("Dropping existing tables...")
-            # Get list of tables and drop them
-            drop_cmd = """
-            DO $$ 
-            DECLARE r RECORD;
-            BEGIN
-                FOR r IN (SELECT tablename FROM pg_tables WHERE schemaname = 'public') LOOP
-                    EXECUTE 'DROP TABLE IF EXISTS public.' || quote_ident(r.tablename) || ' CASCADE';
-                END LOOP;
-            END $$;
-            """
-            res = pg.exec_run(
-                ["psql", "-U", "cortex", "-d", "cortex", "-c", drop_cmd],
-                stdout=True, stderr=True
-            )
-            output = res.output.decode("utf-8", errors="replace") if res.output else ""
-            if res.exit_code != 0:
-                log(f"Warning: drop tables returned exit code {res.exit_code}: {output}")
-            else:
-                log("Existing tables dropped")
-            set_step("dropping_existing", 0.50)
-        
-        # Execute the restore
-        set_step("restoring_database", 0.55)
-        log("Restoring database from dump...")
-        
-        # Write cleaned dump to a temp file in the container using Docker SDK
-        # We'll use put_archive to copy the file into the container
-        temp_dump_path = "/tmp/cortex_restore.sql"
-        
+        # Keep pg_dump's psql restriction directives intact on supported PostgreSQL 16.
+        # Create the staging directory inside the database container. mktemp -d
+        # creates it atomically with owner-only access, owned by the psql user.
+        directory = _restore_directory(pg)
+        temp_dump_path = os.path.join(directory, "cortex_restore.sql")
+
         try:
             # Create a tar archive in memory containing the SQL file
             import io
@@ -414,18 +387,47 @@ async def _run_database_restore_job(
             with tar_module.open(fileobj=tar_stream, mode='w') as tar:
                 # Create a TarInfo for the file
                 info = tar_module.TarInfo(name='cortex_restore.sql')
+                # Docker extracts as root. The private parent restricts access to
+                # the psql user even when it runs with a non-root UID.
+                info.mode = 0o644
+                info.mtime = int(time.time())
                 info.size = len(dump_bytes)
                 tar.addfile(info, io.BytesIO(dump_bytes))
             tar_stream.seek(0)
             
             # Copy to container using put_archive
-            pg.put_archive('/tmp', tar_stream.getvalue())
+            if not pg.put_archive(directory, tar_stream.getvalue()):
+                raise RuntimeError("Database container did not accept the restore archive")
             log(f"Copied dump to container: {temp_dump_path}")
             
+            # If drop_existing, we need to drop all tables first
+            if drop_existing:
+                set_step("dropping_existing", 0.40)
+                log("Dropping existing tables...")
+                # Get list of tables and drop them
+                drop_cmd = """
+                DO $$
+                DECLARE r RECORD;
+                BEGIN
+                    FOR r IN (SELECT tablename FROM pg_tables WHERE schemaname = 'public') LOOP
+                        EXECUTE 'DROP TABLE IF EXISTS public.' || quote_ident(r.tablename) || ' CASCADE';
+                    END LOOP;
+                END $$;
+                """
+                res = pg.exec_run(
+                    ["psql", "-U", "cortex", "-d", "cortex", "-c", drop_cmd],
+                    stdout=True, stderr=True
+                )
+                if res.exit_code != 0:
+                    raise RuntimeError(f"Drop tables failed with exit code {res.exit_code}")
+                else:
+                    log("Existing tables dropped")
+                set_step("dropping_existing", 0.50)
+
             # Execute psql to restore
             set_step("restoring_database", 0.70)
             res = pg.exec_run(
-                ["psql", "-U", "cortex", "-d", "cortex", "-f", temp_dump_path],
+                ["psql", "-X", "-v", "ON_ERROR_STOP=1", "-U", "cortex", "-d", "cortex", "-f", temp_dump_path],
                 stdout=True, stderr=True
             )
             output = res.output.decode("utf-8", errors="replace") if res.output else ""
@@ -433,7 +435,6 @@ async def _run_database_restore_job(
             # Check for errors (psql returns 0 even with some errors, so check output)
             if res.exit_code != 0:
                 log(f"Restore returned exit code {res.exit_code}")
-                log(f"Output: {output[:1000]}")
                 raise RuntimeError(f"psql restore failed with exit code {res.exit_code}")
             
             # Log any errors or notices
@@ -445,14 +446,12 @@ async def _run_database_restore_job(
                     log(f"... and {len(error_lines) - 10} more errors")
             else:
                 log("Database restore completed successfully")
-            
-            # Cleanup temp file in container
-            pg.exec_run(["rm", "-f", temp_dump_path])
-            
-        except Exception as e:
-            log(f"Error during restore: {str(e)}")
-            raise
-        
+
+        finally:
+            cleanup = pg.exec_run(["rm", "-rf", "--", directory])
+            if cleanup.exit_code:
+                log("Warning: failed to remove private restore staging directory")
+
         set_step("restoring_database", 0.90)
         
         # Verify restore by checking table count

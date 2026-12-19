@@ -18,10 +18,13 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import uuid
 
 import httpx
 import pytest
+
+from src.config import get_settings
 
 BASE = os.environ.get("CORTEX_GATEWAY_URL", "http://127.0.0.1:8084").rstrip("/")
 ADMIN_USER = os.environ.get("CORTEX_TEST_ADMIN_USER", "admin")
@@ -50,7 +53,10 @@ pytestmark = [pytest.mark.integration, pytest.mark.skipif(not _gateway_up(), rea
 
 @pytest.fixture(scope="module")
 def client():
-    c = httpx.Client(base_url=BASE, timeout=30.0)
+    # Pace integration traffic when testing a gateway with rate limiting enabled.
+    delay = float(os.environ.get("CORTEX_TEST_REQUEST_DELAY", "0"))
+    hooks = {"request": [lambda request: time.sleep(delay)]} if delay else {}
+    c = httpx.Client(base_url=BASE, timeout=30.0, event_hooks=hooks)
     r = c.post("/auth/login", json={"username": ADMIN_USER, "password": ADMIN_PASS})
     assert r.status_code == 200, r.text
     yield c
@@ -70,7 +76,9 @@ def _cleanup(client: httpx.Client, model_id: int | None) -> None:
     if model_id is None:
         return
     try:
-        client.post(f"/admin/models/{model_id}/stop")
+        model = _get_model(client, model_id)
+        if model and model["state"] != "stopped":
+            client.post(f"/admin/models/{model_id}/stop")
     except Exception:
         pass
     try:
@@ -125,7 +133,7 @@ def _db_hf_token(model_id: int) -> str | None:
     import asyncio
     import asyncpg
 
-    url = os.environ.get("DATABASE_URL", "postgresql+asyncpg://cortex:cortex@127.0.0.1:15432/cortex").replace("+asyncpg", "")
+    url = get_settings().DATABASE_URL.replace("+asyncpg", "")
 
     async def _q():
         conn = await asyncpg.connect(url)

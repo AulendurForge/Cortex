@@ -32,7 +32,7 @@ export type Facts = GuideFacts & Record<string, string>;
 
 /** Compile-time fallbacks: what the guide says before (or without) the gateway answering. */
 export const DEFAULT_FACTS: GuideFacts = {
-  GATEWAY_URL: 'http://YOUR_HOST_IP:8084',
+  GATEWAY_URL: 'https://YOUR_HOST_IP',
   GATEWAY_PORT: '8084',
   HOST_IP: 'YOUR_HOST_IP',
   MODELS_DIR: '/var/cortex/models',

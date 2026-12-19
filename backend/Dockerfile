@@ -1,6 +1,6 @@
 # Cortex gateway image.
 #
-# Runs as the non-root `cortex` user. The entrypoint (started as root) adds the GID that owns
+# Runs as the non-root `cortex` user. For host-integrated Compose only, the entrypoint (started as root) adds the GID that owns
 # /var/run/docker.sock as a supplementary group and then drops privileges with setpriv, so
 # the gateway can talk to the Docker daemon on any host without knowing the docker GID at
 # build time. Set CORTEX_RUN_AS_ROOT=true to skip the privilege drop (debugging only).
@@ -10,9 +10,9 @@
 #
 # Stages:  deps  = base OS packages + Python requirements (no source). `make build-deps` tags it as
 #                  cortex-gateway-deps:<version>; a transfer bundle ships it so the gateway can be
-#                  rebuilt on an air-gapped host from source with Dockerfile.offline (no pip, no apt).
+#                  rebuilt on an air-gapped host from source with Dockerfile.offline (no pip, no apk).
 #          final = deps + source (the default target)
-ARG PYTHON_IMAGE=python:3.11-slim
+ARG PYTHON_IMAGE=python:3.11.18-alpine3.25
 FROM ${PYTHON_IMAGE} AS deps
 
 ARG CORTEX_UID=1000
@@ -22,11 +22,11 @@ WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 
 # iproute2: host-IP detection in the entrypoint; curl: compose healthcheck; util-linux: setpriv
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends iproute2 curl util-linux \
-    && rm -rf /var/lib/apt/lists/* \
-    && groupadd -g "${CORTEX_GID}" cortex \
-    && useradd -m -u "${CORTEX_UID}" -g cortex -s /bin/bash cortex
+RUN apk upgrade --no-cache \
+    && apk add --no-cache bash curl iproute2 setpriv grep coreutils \
+    && addgroup -g "${CORTEX_GID}" cortex \
+    && adduser -D -u "${CORTEX_UID}" -G cortex -s /bin/bash cortex \
+    && setpriv --version
 
 # Optional wheelhouse for air-gapped builds: `pip download -r requirements.txt -d wheels/`
 # on a connected host, then `docker build --build-arg PIP_FIND_LINKS=/wheels ...`.
@@ -42,12 +42,13 @@ RUN if [ -n "${PIP_FIND_LINKS}" ]; then \
     && rm -rf /wheels
 
 FROM deps AS final
-COPY --chown=cortex:cortex src ./src
-COPY --chown=cortex:cortex alembic ./alembic
-COPY --chown=cortex:cortex alembic.ini ./alembic.ini
-COPY --chown=cortex:cortex pytest.ini conftest.py ./
+COPY src ./src
+COPY alembic ./alembic
+COPY alembic.ini ./alembic.ini
+COPY pytest.ini conftest.py ./
 COPY entrypoint.sh ./entrypoint.sh
-RUN chmod +x ./entrypoint.sh && mkdir -p /var/cortex && chown cortex:cortex /var/cortex
+RUN chmod +x ./entrypoint.sh && install -d -o cortex -g cortex /var/cortex /var/cortex/models /var/cortex/exports /var/cortex/hf-cache
+USER cortex
 
 EXPOSE 8084
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=5 \

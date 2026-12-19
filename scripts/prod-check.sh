@@ -44,11 +44,7 @@ check_secret() {
 check_secret INTERNAL_VLLM_API_KEY 16 dev-internal-token changeme
 check_secret SESSION_SECRET 32 changeme
 check_secret ADMIN_BOOTSTRAP_PASSWORD 12 admin password changeme
-if [ -n "${POSTGRES_PASSWORD:-}" ] && [ "${POSTGRES_PASSWORD}" != "cortex" ]; then
-    ok "POSTGRES_PASSWORD customised"
-else
-    warn "POSTGRES_PASSWORD is the default 'cortex' (Postgres is loopback-only, but change it anyway)"
-fi
+check_secret POSTGRES_PASSWORD 16 cortex changeme
 
 echo ""
 echo -e "${BOLD}2. Origins and cookies${NC}"

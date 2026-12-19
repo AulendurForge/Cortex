@@ -13,10 +13,11 @@ x-restart: &restart
 services:
   postgres:
     <<: *restart
-    image: ${POSTGRES_IMAGE:-postgres:16}
+    security_opt: [no-new-privileges:true]
+    image: ${POSTGRES_IMAGE:-postgres:16.16-trixie}
     environment:
       POSTGRES_USER: cortex
-      POSTGRES_PASSWORD: cortex
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
       POSTGRES_DB: cortex
     healthcheck: { test: ["CMD-SHELL", "pg_isready -U cortex"], interval: 5s, timeout: 5s, retries: 10 }
     volumes:
@@ -27,7 +28,8 @@ services:
 
   redis:
     <<: *restart
-    image: ${REDIS_IMAGE:-redis:7}
+    security_opt: [no-new-privileges:true]
+    image: ${REDIS_IMAGE:-redis:7.4.12-alpine}
     healthcheck: { test: ["CMD", "redis-cli", "ping"], interval: 5s, timeout: 3s, retries: 10 }
     volumes:
       - redis_data:/data
@@ -39,6 +41,10 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
+      args: { PYTHON_IMAGE: "${PYTHON_IMAGE:-python:3.11.18-alpine3.25}" }
+    # The full host-integrated service needs initial group setup for the Docker socket.
+    user: "0:0"
+    security_opt: [no-new-privileges:true]
     image: cortex-gateway:dev
     # Host network: the API is reachable at http://<HOST_IP>:8084 from the LAN and at
     # http://host.docker.internal:8084 from other containers without extra wiring.
@@ -73,7 +79,7 @@ services:
       # to the Deployment page through these bind mounts (see volumes below)
       CORTEX_TRANSFER_DIRS: /var/cortex/exports,/host/media,/host/mnt,/host/run/media
       CORTEX_VERSION: ${CORTEX_VERSION:-0.2.0}
-      CORTEX_INFRA_IMAGES: ${POSTGRES_IMAGE:-postgres:16},${REDIS_IMAGE:-redis:7},${PROMETHEUS_IMAGE:-prom/prometheus:v2.55.1},${NODE_EXPORTER_IMAGE:-prom/node-exporter:v1.8.2},${DCGM_EXPORTER_IMAGE:-nvidia/dcgm-exporter:3.3.9-3.6.1-ubuntu22.04},${CADVISOR_IMAGE:-gcr.io/cadvisor/cadvisor:v0.49.2}
+      CORTEX_INFRA_IMAGES: ${POSTGRES_IMAGE:-postgres:16.16-trixie},${REDIS_IMAGE:-redis:7.4.12-alpine},${PROMETHEUS_IMAGE:-prom/prometheus:v3.17.0-busybox},${NODE_EXPORTER_IMAGE:-prom/node-exporter:v1.8.2},${DCGM_EXPORTER_IMAGE:-nvidia/dcgm-exporter:3.3.9-3.6.1-ubuntu22.04},${CADVISOR_IMAGE:-gcr.io/cadvisor/cadvisor:v0.49.2}
       CORTEX_MODELS_DIR_HOST: ${CORTEX_MODELS_DIR:-/var/cortex/models}
       HF_CACHE_DIR_HOST: ${HF_CACHE_DIR:-/var/cortex/hf-cache}
       # --- engine images (defaults = versions.env = backend/src/config.py) ---
@@ -84,7 +90,11 @@ services:
       STOP_MODELS_ON_SHUTDOWN: ${STOP_MODELS_ON_SHUTDOWN:-false}
       MODEL_RECONCILE_SEC: ${MODEL_RECONCILE_SEC:-15}
       # --- infra (loopback because of host networking) ---
-      DATABASE_URL: postgresql+asyncpg://cortex:cortex@127.0.0.1:${CORTEX_POSTGRES_PORT:-15432}/cortex
+      POSTGRES_HOST: 127.0.0.1
+      POSTGRES_PORT: "${CORTEX_POSTGRES_PORT:-15432}"
+      POSTGRES_USER: cortex
+      POSTGRES_DB: cortex
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
       REDIS_URL: redis://127.0.0.1:${CORTEX_REDIS_PORT:-16379}/0
       PROMETHEUS_URL: http://127.0.0.1:${PROM_PORT:-19090}
       NVIDIA_VISIBLE_DEVICES: all
@@ -115,6 +125,7 @@ services:
     build:
       context: ./frontend
       dockerfile: Dockerfile
+      args: { NODE_IMAGE: "${NODE_IMAGE:-node:22.24.0-alpine}" }
       target: dev
     image: cortex-frontend:dev
     environment:
@@ -134,7 +145,10 @@ services:
 
   prometheus:
     <<: *restart
-    image: ${PROMETHEUS_IMAGE:-prom/prometheus:v2.55.1}
+    read_only: true
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    image: ${PROMETHEUS_IMAGE:-prom/prometheus:v3.17.0-busybox}
     volumes:
       - ./infra/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus_data:/prometheus
@@ -143,6 +157,7 @@ services:
       - "host.docker.internal:host-gateway"
     command:
       - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
       - "--storage.tsdb.retention.time=${PROM_RETENTION:-7d}"
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9090/-/ready"]
