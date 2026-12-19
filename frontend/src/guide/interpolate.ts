@@ -104,7 +104,9 @@ export function lanGatewayUrl(base: string, hostIp: string): string {
 /** Facts derived from a gateway answer plus what the browser already knows. */
 export function factsFrom(about: SystemAbout | undefined, browser: { gatewayBase: string; hostIp: string }): GuideFacts {
   const hostIp = about?.host_ip || browser.hostIp || DEFAULT_FACTS.HOST_IP;
-  const gatewayUrl = browser.gatewayBase ? lanGatewayUrl(browser.gatewayBase, hostIp) : `http://${hostIp}:${about?.gateway_port ?? DEFAULT_FACTS.GATEWAY_PORT}`;
+  const gatewayUrl = browser.gatewayBase
+    ? lanGatewayUrl(browser.gatewayBase, hostIp)
+    : DEFAULT_FACTS.GATEWAY_URL.replace(DEFAULT_FACTS.HOST_IP, hostIp);
   return {
     GATEWAY_URL: gatewayUrl,
     GATEWAY_PORT: about ? String(about.gateway_port) : DEFAULT_FACTS.GATEWAY_PORT,
