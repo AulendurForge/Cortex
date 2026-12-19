@@ -155,6 +155,8 @@ class ModelSupervisor:
             m.served_model_name, url, m.task or "generate",
             engine_type=m.engine_type or "vllm",
             request_defaults_json=getattr(m, "request_defaults_json", None),
+            request_timeout_sec=getattr(m, "request_timeout_sec", None),
+            stream_timeout_sec=getattr(m, "stream_timeout_sec", None),
             authoritative=True,
         )
         await persist_model_registry()

@@ -1,4 +1,5 @@
 import random
+import math
 import httpx
 from typing import AsyncIterator
 import asyncio
@@ -349,17 +350,26 @@ def get_timeout_for_request(model_name: str, max_tokens: int, is_streaming: bool
     Returns:
         httpx.Timeout object
     """
-    # Try to get explicit timeout from model registry
+    # These are gateway controls. Keep them outside the engine's request defaults;
+    # still accept the historical JSON location for existing model configurations.
     if model_name and model_name in _MODEL_REGISTRY:
         entry = _MODEL_REGISTRY.get(model_name) or {}
-        # Note: request_timeout_sec and stream_timeout_sec will be added to registry
-        # in future when we persist them from Model table (currently just defaults)
+        field = "stream_timeout_sec" if is_streaming else "request_timeout_sec"
+        def valid_timeout(value):
+            try:
+                return (isinstance(value, (int, float)) and not isinstance(value, bool)
+                        and math.isfinite(value) and value >= 1)
+            except OverflowError:
+                return False
+        timeout_sec = entry.get(field)
+        if valid_timeout(timeout_sec):
+            return httpx.Timeout(connect=5.0, read=float(timeout_sec), write=10.0, pool=5.0)
         try:
             import json
             if entry.get("request_defaults_json"):
                 defaults = json.loads(entry["request_defaults_json"])
-                timeout_sec = defaults.get("stream_timeout_sec" if is_streaming else "request_timeout_sec")
-                if timeout_sec and isinstance(timeout_sec, (int, float)):
+                timeout_sec = defaults.get(field)
+                if valid_timeout(timeout_sec):
                     return httpx.Timeout(connect=5.0, read=float(timeout_sec), write=10.0, pool=5.0)
         except Exception:
             pass
@@ -477,6 +487,11 @@ async def forward_json(request: Request, base_url: str, path: str, internal_key:
         engine_type = entry.get("engine_type", "vllm")
         payload = translate_request_for_engine(payload, engine_type)
     # ============================================================================
+
+    # Never forward gateway timeout controls, including legacy request-default
+    # values or client-supplied extras, to an OpenAI-compatible engine.
+    payload.pop("request_timeout_sec", None)
+    payload.pop("stream_timeout_sec", None)
 
     headers = {"Content-Type": "application/json"}
     if internal_key:
@@ -614,8 +629,16 @@ async def forward_json(request: Request, base_url: str, path: str, internal_key:
     else:
         _cb_record_failure(base_url)
         raise HTTPException(status_code=502, detail="upstream_unreachable")
-    # Fallback: if chat/completions fails due to missing chat template, retry via completions
-    if resp.status_code >= 400 and path == "/v1/chat/completions":
+    # A plain completions prompt cannot carry audio/images or other non-text
+    # parts. Preserve the engine error instead of silently discarding evidence.
+    messages = payload.get("messages") or []
+    has_nontext_parts = path == "/v1/chat/completions" and any(
+        isinstance(m.get("content"), list)
+        and any(not isinstance(part, dict) or part.get("type") != "text" for part in m["content"])
+        for m in messages if isinstance(m, dict)
+    )
+    # Fallback: a text-only chat without a template can use plain completions.
+    if resp.status_code >= 400 and path == "/v1/chat/completions" and not has_nontext_parts:
         try:
             err = resp.json()
         except Exception:
