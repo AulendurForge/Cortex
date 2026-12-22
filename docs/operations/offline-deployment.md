@@ -12,6 +12,12 @@ All three travel as **bundles**: plain folders you copy to a USB drive or NAS. T
 Cortex writes them, the offline Cortex reads them. Nothing in a bundle references a floating tag,
 and a model always carries the exact engine image it was validated with.
 
+The program bundle includes the locally built Debian PostgreSQL image. Refresh the
+bundle on a connected host when changing infrastructure tags. A source-only offline
+rebuild updates the application images and leaves the imported database image intact.
+Read the [volume and TLS requirements](production-deployment.md) before replacing
+an existing installation. Keep the prior bundle and a tested backup for rollback.
+
 ## Bundle layout
 
 ```

@@ -90,12 +90,15 @@ help: ## Show this help message
 # `make build PULL=1` refreshes mutable base images. The first Prometheus build needs network access.
 BUILD_ARGS = $(if $(PULL),--pull,)
 
-build: build-infra ## Build gateway, frontend, Redis and Prometheus (PULL=1 to refresh base images)
+build: build-infra ## Build gateway, frontend, PostgreSQL, Redis and Prometheus (PULL=1 to refresh base images)
 	@echo "$(COLOR_BOLD)Building Cortex images (version $(CORTEX_VERSION))...$(COLOR_RESET)"
 	$(DOCKER_COMPOSE) build $(BUILD_ARGS) gateway frontend
 
 .PHONY: build-infra
 build-infra:
+ifeq ($(POSTGRES_IMAGE),postgres:cortex-16.16-trixie-r1)
+	docker build $(BUILD_ARGS) --network none -f infra/Dockerfile.postgres-debian -t $(POSTGRES_IMAGE) infra
+endif
 ifeq ($(REDIS_IMAGE),redis:cortex-7.4.12-alpine)
 	docker build $(BUILD_ARGS) -f infra/Dockerfile.redis -t $(REDIS_IMAGE) infra
 endif

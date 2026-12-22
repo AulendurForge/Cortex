@@ -143,6 +143,12 @@ jobs:
           export POSTGRES_PASSWORD="$(openssl rand -hex 32)"
           docker compose -f docker.compose.dev.yaml config -q
           docker compose -f docker.compose.prod.yaml config -q
+      - name: PostgreSQL 16 upgrade, TLS, rollback and fresh initialization
+        run: |
+          base=$(sed -n 's/^ARG BASE_IMAGE=//p' infra/Dockerfile.postgres-debian)
+          docker pull "$base"
+          docker build --network none -f infra/Dockerfile.postgres-debian -t "$POSTGRES_IMAGE" infra
+          bash scripts/test-postgres-upgrade.sh "$POSTGRES_IMAGE" "$base"
       - name: Test offline bundle commands
         run: python3 -m unittest discover -s scripts/tests -v
       - name: Shell scripts parse

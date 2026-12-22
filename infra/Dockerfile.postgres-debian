@@ -1,0 +1,16 @@
+# Preserve the PG16 Debian data layout, glibc locales, extensions and entrypoint.
+ARG BASE_IMAGE=postgres:16.16-trixie@sha256:ecbbbb0453093dc78b6b392958709fe7a7c631c1e860f0123ef4938c2c5246ea
+FROM ${BASE_IMAGE}
+
+# Remove only the distribution's sample TLS pair. Clusters using TLS must
+# provide their own certificate and private key readable by postgres.
+# Keep the upstream root initialization path for explicitly requested repairs.
+RUN set -eux; \
+    test -x /usr/bin/setpriv; \
+    entry=/usr/local/bin/docker-entrypoint.sh; \
+    test "$(grep -c 'exec gosu postgres ' "$entry")" = 1; \
+    sed -i 's|exec gosu postgres |exec /usr/bin/setpriv --reuid=postgres --regid=postgres --init-groups -- |' "$entry"; \
+    /usr/bin/setpriv --reuid=postgres --regid=postgres --init-groups -- test -x "$entry"; \
+    test "$(/usr/bin/setpriv --reuid=postgres --regid=postgres --init-groups -- id -u)" = "$(id -u postgres)"; \
+    rm /usr/local/bin/gosu /etc/ssl/private/ssl-cert-snakeoil.key /etc/ssl/certs/ssl-cert-snakeoil.pem
+USER postgres

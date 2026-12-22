@@ -86,6 +86,13 @@ save_image() {
     fi
 }
 
+is_local_build() {
+    case "$1" in
+        cortex-*|postgres:cortex-*|redis:cortex-*|prom/prometheus:cortex-*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 # Matching tags alone cannot tell whether source and dependencies are current.
 # BuildKit reuses unchanged layers. Only reuse tags verbatim on explicit opt-in.
 if [ "${SKIP_BUILD:-0}" != "1" ]; then
@@ -96,7 +103,7 @@ if [ "${SKIP_BUILD:-0}" != "1" ]; then
 fi
 for entry in "${IMAGES[@]}"; do
     IFS='|' read -r img _ <<< "$entry"
-    if [[ "$img" == cortex-* || "$img" == redis:cortex-* || "$img" == prom/prometheus:cortex-* ]]; then
+    if is_local_build "$img"; then
         docker image inspect "$img" >/dev/null || { echo "Missing local build: $img"; exit 1; }
     fi
 done
@@ -110,7 +117,7 @@ for entry in "${IMAGES[@]}"; do
     IFS='|' read -r img role crit purpose <<< "$entry"
     out="$(file_for "$img").tar$suffix"
     echo -e "${BLUE}${img}${NC}"
-    if [[ "$img" == cortex-* || "$img" == redis:cortex-* || "$img" == prom/prometheus:cortex-* ]]; then
+    if is_local_build "$img"; then
         echo "  local build (not pulled)"
     else
         echo -n "  pulling... "

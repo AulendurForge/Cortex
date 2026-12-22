@@ -96,6 +96,15 @@ if [[ "$(id -u)" -eq 0 && "${CORTEX_RUN_AS_ROOT:-false}" != "true" ]]; then
     drop_privileges || { log "Cannot drop privileges, refusing to start"; exit 1; }
 fi
 
+# Hosts using Compose group_add skip the bootstrap path. Reject a stale or
+# privileged socket group here instead of silently losing model management.
+if [[ "$(id -u)" != 0 && -S /var/run/docker.sock ]]; then
+    if [[ "$(stat -c %g /var/run/docker.sock)" == 0 || ! -w /var/run/docker.sock ]]; then
+        log "Cannot use docker.sock as $(id -un). Check the nonzero CORTEX_DOCKER_GID and socket permissions."
+        exit 1
+    fi
+fi
+
 # --- 3. run ------------------------------------------------------------------
 log "Starting uvicorn as $(id -un)"
 exec "${UVICORN[@]}"

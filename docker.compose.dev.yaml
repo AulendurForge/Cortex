@@ -14,7 +14,8 @@ services:
   postgres:
     <<: *restart
     security_opt: [no-new-privileges:true]
-    image: ${POSTGRES_IMAGE:-postgres:16.16-trixie}
+    user: "${POSTGRES_START_USER:-postgres}"
+    image: ${POSTGRES_IMAGE:-postgres:cortex-16.16-trixie-r1}
     environment:
       POSTGRES_USER: cortex
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
@@ -29,6 +30,7 @@ services:
   redis:
     <<: *restart
     security_opt: [no-new-privileges:true]
+    user: "${REDIS_START_USER:-redis}"
     image: ${REDIS_IMAGE:-redis:cortex-7.4.12-alpine}
     healthcheck: { test: ["CMD", "redis-cli", "ping"], interval: 5s, timeout: 3s, retries: 10 }
     volumes:
@@ -42,15 +44,15 @@ services:
       context: ./backend
       dockerfile: Dockerfile
       args: { PYTHON_IMAGE: "${PYTHON_IMAGE:-python:3.11.18-alpine3.25}" }
-    # The full host-integrated service needs initial group setup for the Docker socket.
-    user: "0:0"
+    # Pre-provisioned hosts can start directly as cortex with the socket GID.
+    # Otherwise entrypoint.sh discovers the group, prepares mounts and drops privileges.
+    user: "${CORTEX_GATEWAY_USER:-0:0}"
+    group_add: ["${CORTEX_DOCKER_GID:-cortex}"]
     security_opt: [no-new-privileges:true]
     image: cortex-gateway:dev
     # Host network: the API is reachable at http://<HOST_IP>:8084 from the LAN and at
     # http://host.docker.internal:8084 from other containers without extra wiring.
     network_mode: host
-    # The entrypoint drops privileges to the `cortex` user and joins the docker socket's group
-    # automatically. Set CORTEX_RUN_AS_ROOT=true to keep the old root behaviour.
     environment:
       # --- auth (DEV ONLY: accept any bearer token on /v1) ---
       GATEWAY_DEV_ALLOW_ALL_KEYS: "true"
@@ -80,7 +82,7 @@ services:
       # to the Deployment page through these bind mounts (see volumes below)
       CORTEX_TRANSFER_DIRS: /var/cortex/exports,/host/media,/host/mnt,/host/run/media
       CORTEX_VERSION: ${CORTEX_VERSION:-0.2.0}
-      CORTEX_INFRA_IMAGES: ${POSTGRES_IMAGE:-postgres:16.16-trixie},${REDIS_IMAGE:-redis:cortex-7.4.12-alpine},${PROMETHEUS_IMAGE:-prom/prometheus:cortex-3.17.0-r1},${NODE_EXPORTER_IMAGE:-prom/node-exporter:v1.8.2},${DCGM_EXPORTER_IMAGE:-nvidia/dcgm-exporter:3.3.9-3.6.1-ubuntu22.04},${CADVISOR_IMAGE:-gcr.io/cadvisor/cadvisor:v0.49.2}
+      CORTEX_INFRA_IMAGES: ${POSTGRES_IMAGE:-postgres:cortex-16.16-trixie-r1},${REDIS_IMAGE:-redis:cortex-7.4.12-alpine},${PROMETHEUS_IMAGE:-prom/prometheus:cortex-3.17.0-r1},${NODE_EXPORTER_IMAGE:-prom/node-exporter:v1.8.2},${DCGM_EXPORTER_IMAGE:-nvidia/dcgm-exporter:3.3.9-3.6.1-ubuntu22.04},${CADVISOR_IMAGE:-gcr.io/cadvisor/cadvisor:v0.49.2}
       CORTEX_MODELS_DIR_HOST: ${CORTEX_MODELS_DIR:-/var/cortex/models}
       HF_CACHE_DIR_HOST: ${HF_CACHE_DIR:-/var/cortex/hf-cache}
       # --- engine images (defaults = versions.env = backend/src/config.py) ---

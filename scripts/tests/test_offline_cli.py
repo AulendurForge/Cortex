@@ -70,6 +70,20 @@ esac
         self.command("load")
         self.assertNotIn("load -i", self.calls.read_text())
 
+    def test_local_postgres_is_saved_without_registry_pull(self):
+        self.command("prepare")
+        images = json.loads((self.bundle / "images.json").read_text())
+        database, = [i for i in images if i["ref"].startswith("postgres:cortex-")]
+        calls = self.calls.read_text().splitlines()
+        self.assertTrue(any(c.startswith("save ") and c.endswith(database["ref"]) for c in calls))
+        self.assertFalse(any(c.startswith("pull ") and database["ref"] in c for c in calls))
+
+    def test_custom_registry_postgres_is_still_pulled(self):
+        with (self.home / "versions.env").open("a") as f:
+            print("POSTGRES_IMAGE=postgres:16.16-trixie", file=f)
+        self.command("prepare")
+        self.assertIn("pull -q postgres:16.16-trixie", self.calls.read_text())
+
     def test_rebuilds_from_source_by_default(self):
         self.write_command("make", '#!/bin/sh\necho "$*" >> builds\n')
         self.env.pop("SKIP_BUILD")

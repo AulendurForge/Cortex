@@ -116,7 +116,7 @@ for img in "cortex-gateway:${CORTEX_VERSION:-}" "cortex-frontend:${CORTEX_VERSIO
     if docker image inspect "$img" >/dev/null 2>&1; then ok "$img built"; else warn "$img not built yet (make build ENV=prod)"; fi
 done
 if [ "${OFFLINE_MODE:-false}" = "true" ]; then
-    for img in "${VLLM_IMAGE:-}" "${LLAMACPP_IMAGE:-}"; do
+    for img in "$POSTGRES_IMAGE" "$REDIS_IMAGE" "$PROMETHEUS_IMAGE" "$VLLM_IMAGE" "$LLAMACPP_IMAGE"; do
         docker image inspect "$img" >/dev/null 2>&1 && ok "$img cached (offline)" || fail "OFFLINE_MODE=true but $img is not loaded (make load-offline)"
     done
 fi
@@ -128,7 +128,13 @@ for d in "${CORTEX_MODELS_DIR:-/var/cortex/models}" "${HF_CACHE_DIR:-/var/cortex
 done
 if [ -S /var/run/docker.sock ]; then
     gid=$(stat -c %g /var/run/docker.sock)
-    [ "$gid" != "0" ] && ok "docker.sock group gid $gid (gateway joins it at start)" || warn "docker.sock owned by gid 0; set CORTEX_RUN_AS_ROOT=true or chgrp docker /var/run/docker.sock"
+    if [ "$gid" = 0 ]; then
+        fail "docker.sock needs a dedicated nonzero group for the host-integrated gateway"
+    elif [[ "${CORTEX_GATEWAY_USER:-0:0}" != "0:0" && "${CORTEX_DOCKER_GID:-}" != "$gid" ]]; then
+        fail "Direct non-root startup requires CORTEX_DOCKER_GID=$gid"
+    else
+        ok "docker.sock group gid $gid"
+    fi
 fi
 if command -v ss >/dev/null 2>&1; then
     for p in 8084 "${PROM_PORT:-19090}"; do

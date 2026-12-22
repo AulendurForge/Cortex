@@ -59,15 +59,39 @@ For an initialized PostgreSQL volume, supply the existing role password and coor
 any rotation with the database administrator. The image only sets a password during
 initialization. Preserve the Debian PostgreSQL volume and take a tested backup before
 upgrading. Test Prometheus 3 against a copy of your monitoring data before switching.
+
+The default local PostgreSQL image is `postgres:cortex-16.16-trixie-r1`. Its build
+pins the official Debian 16.16 base, replaces gosu with Debian setpriv for explicit
+root initialization, and removes the distribution's sample TLS pair from the
+runtime filesystem. The original image layers still contain those sample files.
+Treat the sample key as public. Before upgrading a TLS-enabled cluster, verify that
+`ssl_cert_file` and `ssl_key_file` point to your own mounted certificate and key.
+Keep them readable by postgres with PostgreSQL's required private key permissions.
+Preserve any existing TLS settings and trust chain. Rehearse on disposable data with
+`bash scripts/test-postgres-upgrade.sh` after pulling the base digest in
+`infra/Dockerfile.postgres-debian` and building the candidate.
+
+PostgreSQL and Redis start as their service accounts with standard named volumes.
+For older storage that requires upstream ownership initialization, review a backup
+and the mount ownership before setting `POSTGRES_START_USER=0` or
+`REDIS_START_USER=0` for that service. This can change ownership on the mounted
+data. Return to the default after setup. These settings select OS users only.
+
 The default Redis tag is a local build of the Redis 7 Alpine image with distribution
 updates. Run `make build ENV=prod` on the connected build host before deploying or
 exporting it. Use a custom `REDIS_IMAGE` to supply your own build. The gateway keeps
 pip in the dependency stage only. The online frontend build refreshes Alpine packages,
 so an offline rebuild from a previous Node base requires a separate image scan.
 Rebuild dependency images and wheelhouses for Alpine Linux (musllinux) before offline
-deployment. The host-integrated gateway still starts with elevated privileges to join
-the Docker socket group, then requires a successful privilege drop. Access to the host
-daemon remains highly privileged. See [isolated validation](isolated-validation.md)
+deployment.
+
+On a prepared host, grant the gateway account (UID 1000 by default) access to the
+configured models, exports and cache directories. For direct non-root startup set
+`CORTEX_GATEWAY_USER=cortex` and `CORTEX_DOCKER_GID` to the nonzero numeric group
+reported by `stat -c %g /var/run/docker.sock`. Ensure the group has write access.
+Update that setting if the group changes. Leave both unset for automatic discovery,
+which starts the launcher as root for mount and group setup, then drops privileges
+before starting the API. Docker daemon access remains highly privileged in both modes. See [isolated validation](isolated-validation.md)
 for the separate five-service test configuration and its limitations.
 
 Other production defaults in the compose file: `GATEWAY_DEV_ALLOW_ALL_KEYS=false`,
