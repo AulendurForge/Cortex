@@ -61,6 +61,7 @@ jobs:
           export DOCKER_HOST="unix://$RUNNER_TEMP/no-docker.sock"
           export OFFLINE_MODE=true REQUIRE_IMAGE_PRECACHE=true HF_HUB_OFFLINE=1
           export VLLM_GEN_URLS="" VLLM_EMB_URLS="" LLAMACPP_GEN_URLS=""
+          export ADMIN_BOOTSTRAP_USERNAME=admin
           export ADMIN_BOOTSTRAP_PASSWORD="$(openssl rand -hex 32)"
           export CORTEX_TEST_ADMIN_PASS="$ADMIN_BOOTSTRAP_PASSWORD"
           export SESSION_SECRET="$(openssl rand -hex 32)"
