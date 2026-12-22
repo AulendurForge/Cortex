@@ -6,7 +6,8 @@ import asyncio
 import uuid
 from prometheus_client import Counter
 from ..metrics import UPSTREAM_LATENCY, UPSTREAM_LATENCY_BY_UPSTREAM, STREAM_TTFT_SECONDS, UPSTREAM_SELECTED, TIMEOUT_ERRORS, REQUEST_CANCELLATIONS
-from starlette.background import BackgroundTask
+from contextlib import AsyncExitStack
+from anyio import CancelScope
 from fastapi import APIRouter, Request, Depends, HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 from ..auth import require_api_key
@@ -29,9 +30,6 @@ def _get_http_client() -> httpx.AsyncClient | None:
         return _hc
     except Exception:
         return None
-
-# Simple circuit breaker state per upstream base URL
-_CB_STATE: dict[str, dict[str, float | int]] = {}
 
 # Metrics
 UPSTREAM_SUCCESS = Counter("gateway_upstream_success_total", "Successful upstream responses", ["path"]) 
@@ -271,29 +269,6 @@ def _cb_is_available(url: str) -> bool:
     open_until = float(state.get("open_until", 0.0))
     return time.time() >= open_until
 
-async def _health_check(url: str) -> None:
-    settings = get_settings()
-    client = _get_http_client()
-    if client is None:
-        return
-    try:
-        t0 = time.time()
-        # Use explicit 4-field timeout for httpx 0.27 compatibility
-        resp = await client.get(
-            f"{url}{settings.HEALTH_CHECK_PATH}",
-            timeout=httpx.Timeout(connect=2.0, read=3.0, write=3.0, pool=5.0),
-        )
-        if 200 <= resp.status_code < 500:
-            _HEALTH_STATE[url] = {"ok": True, "ts": time.time()}
-            _cb_record_success(url)
-        else:
-            _HEALTH_STATE[url] = {"ok": False, "ts": time.time()}
-            _cb_record_failure(url)
-        UPSTREAM_LATENCY.labels(path="/health").observe(time.time() - t0)
-    except Exception:
-        _HEALTH_STATE[url] = {"ok": False, "ts": time.time()}
-        _cb_record_failure(url)
-
 def _cb_record_success(url: str):
     settings = get_settings()
     if not settings.CB_ENABLED:
@@ -333,7 +308,7 @@ def choose_url(urls):
     # Best-effort: increment selection once per call site using path stored later
     return chosen
 
-def get_timeout_for_request(model_name: str, max_tokens: int, is_streaming: bool) -> httpx.Timeout:
+def get_timeout_for_request(model_name: str, max_tokens: int | None, is_streaming: bool) -> httpx.Timeout:
     """Calculate appropriate timeout with intelligent fallback.
     
     Phase 1/3 improvement: Removed model name heuristics (Issue 3 fix).
@@ -378,7 +353,7 @@ def get_timeout_for_request(model_name: str, max_tokens: int, is_streaming: bool
     # Assumption: typical inference throughput ~20 tokens/sec for 70B-class models
     # Add base overhead for model processing (15s) + token generation time
     base_overhead = 20 if is_streaming else 15
-    token_time = max_tokens / 20.0  # ~20 tokens/sec average
+    token_time = (int(max_tokens) if max_tokens is not None else 1000) / 20.0  # ~20 tokens/sec average
     estimated_sec = base_overhead + token_time
     
     # Cap at reasonable limits
@@ -404,15 +379,19 @@ def choose_by_model_or_task(model: str | None, task_hint: str | None, settings) 
     t = (task_hint or "").lower()
     if t.startswith("embed"):
         return choose_url(settings.emb_urls()), "embed"
-    return choose_url(settings.gen_urls()), "generate"
+    return choose_url(settings.all_gen_urls()), "generate"
+
+_ENDPOINT_SCOPES = {
+    "/v1/chat/completions": "chat",
+    "/v1/completions": "completions",
+    "/v1/embeddings": "embeddings",
+}
+
 
 def _require_scope(scopes: set[str], path: str):
-    if path.endswith("/embeddings"):
-        needed = "embeddings"
-    elif path.endswith("/completions"):
-        needed = "completions"
-    else:
-        needed = "chat"
+    needed = _ENDPOINT_SCOPES.get(path)
+    if not needed:
+        raise HTTPException(status_code=403, detail="insufficient_scope")
     if needed not in scopes and "*" not in scopes:
         raise HTTPException(status_code=403, detail="insufficient_scope")
 
@@ -453,6 +432,19 @@ def check_v1_compatibility(model_name: str, payload: dict) -> list[str]:
         pass
     
     return warnings
+
+
+class _GatewayStream(StreamingResponse):
+    """Keep the upstream and slot until ASGI delivery finishes, even on disconnect."""
+
+    resources: AsyncExitStack
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            with CancelScope(shield=True):
+                await self.resources.aclose()
 
 
 async def forward_json(request: Request, base_url: str, path: str, internal_key: str, auth_ctx: dict | None):
@@ -517,78 +509,83 @@ async def forward_json(request: Request, base_url: str, path: str, internal_key:
         if not ok:
             STREAM_BLOCKED.labels(identifier=identifier).inc()
             raise HTTPException(status_code=429, detail="too_many_concurrent_streams")
-        # Ask the engine for the final usage chunk so streamed requests are metered with real
-        # token counts; the chunk is stripped again unless the client asked for it.
-        so = payload.get("stream_options") if isinstance(payload.get("stream_options"), dict) else {}
-        client_wants_usage = bool(so.get("include_usage"))
-        payload["stream_options"] = {**so, "include_usage": True}
-        # Dynamic timeout based on model size and request complexity
-        timeout = get_timeout_for_request(payload.get("model", ""), payload.get("max_tokens", 1000), True)
-        # Manually manage stream context so it stays open until response completes
-        resp_ctx = client.stream("POST", f"{base_url}{path}", headers=headers, json=payload, timeout=timeout)
-        resp = await resp_ctx.__aenter__()
-        if resp.status_code >= 400:
-            data = await resp.aread()
-            await resp_ctx.__aexit__(None, None, None)
-            try:
-                content = httpx.Response(200, content=data).json()
-                # Gap #4: Translate llama.cpp errors to OpenAI format
-                content = translate_error_response(content, resp.status_code, engine_type)
-                r = JSONResponse(status_code=resp.status_code, content=content)
-            except Exception:
-                r = JSONResponse(status_code=resp.status_code, content={"error": data.decode(errors="ignore")})
-            await record_usage(request, r, start_ns, payload.get("model", ""), "generate", **_identity(auth_ctx))
-            if resp.status_code >= 500:
-                _cb_record_failure(base_url)
-                UPSTREAM_ERROR.labels(path=path).inc()
-            return r
+        resources = AsyncExitStack()
+        resources.push_async_callback(release_stream_slot, identifier)
+        try:
+            # Ask the engine for the final usage chunk so streamed requests are metered with real
+            # token counts; the chunk is stripped again unless the client asked for it.
+            so = payload.get("stream_options") if isinstance(payload.get("stream_options"), dict) else {}
+            client_wants_usage = bool(so.get("include_usage"))
+            payload["stream_options"] = {**so, "include_usage": True}
+            # Dynamic timeout based on model size and request complexity
+            timeout = get_timeout_for_request(payload.get("model", ""), payload.get("max_tokens", 1000), True)
+            resp_ctx = client.stream("POST", f"{base_url}{path}", headers=headers, json=payload, timeout=timeout)
+            resp = await resources.enter_async_context(resp_ctx)
+            if resp.status_code >= 400:
+                data = await resp.aread()
+                try:
+                    content = httpx.Response(200, content=data).json()
+                    # Gap #4: Translate llama.cpp errors to OpenAI format
+                    content = translate_error_response(content, resp.status_code, engine_type)
+                    r = JSONResponse(status_code=resp.status_code, content=content)
+                except Exception:
+                    r = JSONResponse(status_code=resp.status_code, content={"error": data.decode(errors="ignore")})
+                await record_usage(request, r, start_ns, model_name, "generate", **_identity(auth_ctx), req_id=req_id)
+                if resp.status_code >= 500:
+                    _cb_record_failure(base_url)
+                    UPSTREAM_ERROR.labels(path=path).inc()
+                return r
 
-        first = True
-        tee = SseUsageTee(forward_usage_chunk=client_wants_usage)
-        recorded = False
+            first = True
+            tee = SseUsageTee(forward_usage_chunk=client_wants_usage)
+            recorded = False
 
-        async def _record_stream(status: int):
-            nonlocal recorded
-            if recorded:
-                return
-            recorded = True
-            pt, ct, tt = tee.tokens()
-            await record_usage(request, None, start_ns, payload.get("model", ""), "generate", **_identity(auth_ctx),
-                               prompt_tokens=pt, completion_tokens=ct, total_tokens=tt, req_id=req_id, status_code=status,
-                               end_ns=time.time_ns())
+            async def _record_stream(status: int):
+                nonlocal recorded
+                if recorded:
+                    return
+                recorded = True
+                pt, ct, tt = tee.tokens()
+                await record_usage(request, None, start_ns, payload.get("model", ""), "generate", **_identity(auth_ctx),
+                                   prompt_tokens=pt, completion_tokens=ct, total_tokens=tt, req_id=req_id, status_code=status,
+                                   end_ns=time.time_ns())
 
-        async def agen() -> AsyncIterator[bytes]:
-            nonlocal first
-            start = time.time()
-            try:
-                async for chunk in resp.aiter_raw():
-                    if chunk:
-                        if first:
-                            first = False
-                            STREAM_TTFT_SECONDS.labels(path=path).observe(time.time() - start)
-                        out = tee.feed(chunk)
-                        if out:
-                            yield out
-                tail = tee.flush()
-                if tail:
-                    yield tail
-            finally:
-                # metered once the stream ends (or the client disconnects): real token counts and duration
-                await _record_stream(resp.status_code)
+            async def agen() -> AsyncIterator[bytes]:
+                nonlocal first
+                start = time.time()
+                try:
+                    async for chunk in resp.aiter_raw():
+                        if chunk:
+                            if first:
+                                first = False
+                                STREAM_TTFT_SECONDS.labels(path=path).observe(time.time() - start)
+                            out = tee.feed(chunk)
+                            if out:
+                                yield out
+                    tail = tee.flush()
+                    if tail:
+                        yield tail
+                finally:
+                    # metered once the stream ends (or the client disconnects): real token counts and duration
+                    with CancelScope(shield=True):
+                        await _record_stream(resp.status_code)
 
-        async def close_and_release():
-            try:
-                await resp_ctx.__aexit__(None, None, None)
-            finally:
-                await release_stream_slot(identifier)
-
-        ctype = resp.headers.get("content-type", "text/event-stream")
-        background = BackgroundTask(close_and_release)
-        sr = StreamingResponse(agen(), media_type=ctype, background=background)
-        if 200 <= resp.status_code < 500:
+            sr = _GatewayStream(agen(), media_type=resp.headers.get("content-type", "text/event-stream"))
             _cb_record_success(base_url)
             UPSTREAM_SUCCESS.labels(path=path).inc()
-        return sr
+            sr.resources = resources.pop_all()
+            return sr
+        except httpx.RequestError as exc:
+            _cb_record_failure(base_url)
+            UPSTREAM_ERROR.labels(path=path).inc()
+            status = 504 if isinstance(exc, httpx.TimeoutException) else 502
+            await record_usage(request, None, start_ns, model_name, "generate", **_identity(auth_ctx),
+                               req_id=req_id, status_code=status)
+            raise HTTPException(status_code=status, detail="Upstream timed out" if status == 504 else "Upstream unavailable") from exc
+        finally:
+            # Ownership transfers to the response only after successful setup.
+            with CancelScope(shield=True):
+                await resources.aclose()
 
     # Non-stream path
     client = _get_http_client()

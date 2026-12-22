@@ -95,9 +95,8 @@ class VllmAdapter(EngineAdapter):
     # --- env ------------------------------------------------------------
     def build_env(self, m: Any, settings: Any, hf_token: str | None = None) -> dict[str, str]:
         env: dict[str, str] = {}
-        if m.local_path:
-            env["HF_HUB_OFFLINE"] = "1"
-        else:
+        offline = bool(m.local_path or getattr(settings, "OFFLINE_MODE", False))
+        if not offline:
             token = hf_token or os.environ.get("HUGGING_FACE_HUB_TOKEN") or os.environ.get("HF_TOKEN")
             if token:
                 env["HF_TOKEN"] = str(token)
@@ -113,6 +112,8 @@ class VllmAdapter(EngineAdapter):
         if getattr(m, "trace_mode", None):
             env["CUDA_LAUNCH_BLOCKING"] = "1"
         env.update(parse_custom_env(getattr(m, "engine_startup_env_json", None)))
+        if offline:
+            env.update(HF_HUB_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1", VLLM_NO_USAGE_STATS="1")
         return env
 
     # --- validation -----------------------------------------------------

@@ -58,7 +58,12 @@ export const ImageOptionSchema = z.object({
   size_bytes: nNum(),
 });
 export type ImageOption = z.infer<typeof ImageOptionSchema>;
-export const ImagesResponseSchema = z.object({ images: z.array(ImageOptionSchema) });
+export const ImagesResponseSchema = z.object({
+  images: z.array(ImageOptionSchema),
+  docker_available: z.boolean().default(true),
+  pull_allowed: z.boolean().default(false),
+});
+export type ImagesResponse = z.infer<typeof ImagesResponseSchema>;
 
 export type ExportRequest = {
   destination: string;
@@ -95,6 +100,7 @@ export const ExportPlanSchema = z.object({
   free_bytes: z.number(),
   sufficient: z.boolean(),
   missing_images: z.array(z.string()),
+  unbuilt_images: z.array(z.string()).default([]),
   pull_missing: z.boolean(),
   warnings: z.array(z.string()),
 });
@@ -262,8 +268,8 @@ export function isJobActive(job: Job | null | undefined): boolean {
 export async function fetchLocations(): Promise<Location[]> {
   return LocationsResponseSchema.parse(await apiFetch<unknown>('/admin/bundles/locations')).locations;
 }
-export async function fetchImages(): Promise<ImageOption[]> {
-  return ImagesResponseSchema.parse(await apiFetch<unknown>('/admin/bundles/images')).images;
+export async function fetchImages(): Promise<ImagesResponse> {
+  return ImagesResponseSchema.parse(await apiFetch<unknown>('/admin/bundles/images'));
 }
 export async function fetchModels(): Promise<ModelItem[]> {
   return ModelListSchema.parse(await apiFetch<unknown>('/admin/models'));
@@ -310,7 +316,7 @@ export function useLocations() {
   return useQuery<Location[], ApiError>({ queryKey: QK.locations, queryFn: fetchLocations, staleTime: 15_000 });
 }
 export function useBundleImages() {
-  return useQuery<ImageOption[], ApiError>({ queryKey: QK.images, queryFn: fetchImages, staleTime: 30_000 });
+  return useQuery<ImagesResponse, ApiError>({ queryKey: QK.images, queryFn: fetchImages, staleTime: 30_000 });
 }
 export function useExportableModels() {
   return useQuery<ModelItem[], ApiError>({

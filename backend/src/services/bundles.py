@@ -171,8 +171,20 @@ def sanitize_image_ref(ref: str) -> str:
 _DOCKER_TIMEOUT_SEC = 6 * 3600
 
 
+def _local_build(ref: str) -> bool:
+    return ref.startswith(("cortex-", "redis:cortex-", "prom/prometheus:cortex-"))
+
+
+def _pull_allowed() -> bool:
+    settings = get_settings()
+    return not (settings.OFFLINE_MODE or settings.REQUIRE_IMAGE_PRECACHE)
+
+
 def _cli() -> docker.DockerClient:
-    return docker.from_env(timeout=_DOCKER_TIMEOUT_SEC)
+    try:
+        return docker.from_env(timeout=_DOCKER_TIMEOUT_SEC)
+    except docker.errors.DockerException as exc:
+        raise BundleError("Docker is unavailable. Image transfers require a connected Docker daemon.") from exc
 
 
 def image_info(ref: str) -> dict[str, Any] | None:
@@ -236,7 +248,11 @@ async def list_images() -> dict[str, Any]:
                 local[t] = {"id": img.id, "size_bytes": int(img.attrs.get("Size", 0))}
         return local
 
-    local = await asyncio.to_thread(_local)
+    try:
+        local = await asyncio.to_thread(_local)
+    except (BundleError, docker.errors.DockerException):
+        # Unknown inventory must not be presented as a list of missing images.
+        return {"images": [], "docker_available": False, "pull_allowed": False}
     for t, meta in local.items():
         if any(k in t for k in ("vllm", "llama.cpp", "llamacpp")) and t not in refs:
             add(t, "engine", "local docker image")
@@ -244,7 +260,8 @@ async def list_images() -> dict[str, Any]:
         loc = local.get(ref)
         e["cached"] = loc is not None
         e["size_bytes"] = loc["size_bytes"] if loc else None
-    return {"images": sorted(refs.values(), key=lambda e: (e["role"] != "engine", e["ref"]))}
+    return {"docker_available": True, "pull_allowed": _pull_allowed(),
+            "images": sorted(refs.values(), key=lambda e: (e["role"] != "engine", e["ref"]))}
 
 
 # ---------------------------------------------------------------------------
@@ -448,15 +465,16 @@ async def plan_export(req: ExportRequest) -> dict[str, Any]:
                            "engine_image": _effective_engine_image(m), "local_path": m.local_path,
                            "files_present": root is not None, "size_bytes": size if root else None})
     total = sum(i["size_bytes"] or 0 for i in image_plan) + sum(mp["size_bytes"] or 0 for mp in model_plan)
-    missing = [i["ref"] for i in image_plan if not i["cached"] and not i["ref"].startswith("cortex-")]
-    unbuilt = [i["ref"] for i in image_plan if not i["cached"] and i["ref"].startswith("cortex-")]
+    pull = req.pull_missing and _pull_allowed()
+    missing = [i["ref"] for i in image_plan if not i["cached"] and not _local_build(i["ref"])]
+    unbuilt = [i["ref"] for i in image_plan if not i["cached"] and _local_build(i["ref"])]
     free = _disk_free(dest) if os.path.isdir(dest) else 0
     return {
         "destination": dest, "destination_host": host_path_hint(dest), "bundle_name": req.name or _default_bundle_name(),
         "images": image_plan, "models": model_plan, "db_dump": req.include_db_dump,
         "estimated_bytes": total, "free_bytes": free, "sufficient": free > total * 1.1,
-        "missing_images": missing, "pull_missing": req.pull_missing,
-        "warnings": ([f"{len(missing)} image(s) not cached locally; they will be pulled first (needs internet)" if req.pull_missing else
+        "missing_images": missing, "unbuilt_images": unbuilt, "pull_missing": pull,
+        "warnings": ([f"{len(missing)} image(s) not cached locally; they will be pulled first (needs internet)" if pull else
                       f"{len(missing)} image(s) not cached locally and pulling is disabled"] if missing else [])
                     + [f"Cortex image {r} is not built on this host (make build ENV=prod / make build-deps)" for r in unbuilt]
                     + [f"model {mp['served_model_name']} has no local files (online/HF model); only its configuration is exported" for mp in model_plan if not mp["files_present"]],
@@ -475,11 +493,10 @@ async def start_export(req: ExportRequest) -> dict[str, Any]:
                           "mount the drive read-write or chown it")
     if not plan["sufficient"]:
         raise BundleError(f"not enough free space at {host_path_hint(dest)}: need ~{plan['estimated_bytes']} bytes, have {plan['free_bytes']}")
-    if plan["missing_images"] and not req.pull_missing:
+    if plan["missing_images"] and not plan["pull_missing"]:
         raise BundleError(f"images not cached locally: {plan['missing_images']}")
-    unbuilt = [w for w in plan["warnings"] if "is not built on this host" in w]
-    if unbuilt:
-        raise BundleError(unbuilt[0])
+    if plan["unbuilt_images"]:
+        raise BundleError(f"Local build required for {plan['unbuilt_images'][0]}")
     bundle_dir = os.path.join(dest, plan["bundle_name"])
     if os.path.exists(bundle_dir):
         raise BundleError(f"{host_path_hint(bundle_dir)} already exists; choose another bundle name")
@@ -509,7 +526,7 @@ async def start_export(req: ExportRequest) -> dict[str, Any]:
             fname = sanitize_image_ref(ref) + ".tar"
             fpath = os.path.join(bundle_dir, "images", fname)
             ctl.log(f"image {ref}")
-            info = await asyncio.to_thread(_save_image, ref, fpath, ctl, req.pull_missing)
+            info = await asyncio.to_thread(_save_image, ref, fpath, ctl, plan["pull_missing"])
             info.update({"role": role, "file": f"images/{fname}"})
             images_out.append(info)
             checksums[info["file"]] = info["sha256"]
@@ -581,10 +598,10 @@ def _save_image(ref: str, fpath: str, ctl: _JobCtl, pull_missing: bool) -> dict[
     try:
         img = cli.images.get(ref)
     except docker.errors.ImageNotFound:
-        if ref.startswith("cortex-"):
+        if _local_build(ref):
             raise BundleError(f"{ref} is not built on this host (run `make build ENV=prod` and `make build-deps`, "
                               "or untick the Cortex program images)")
-        if not pull_missing:
+        if not pull_missing or not _pull_allowed():
             raise BundleError(f"image not cached locally: {ref}")
         ctl.log(f"pulling {ref} …")
         try:

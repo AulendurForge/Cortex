@@ -11,7 +11,8 @@ from ..config import get_settings
 from ..auth import require_admin
 from ..state import snapshot_states, register_model_endpoint, unregister_model_endpoint, get_model_registry
 from ..schemas.admin import RegistryEntry, HealthRefreshRequest
-from ._admin_common import _get_session, _get_http_client
+from ._admin_common import _get_http_client
+from ..services.registry_persistence import persist_model_registry
 from .admin_system import prom_query
 
 router = APIRouter()
@@ -44,8 +45,8 @@ async def upstreams_health():
     # Filter out stale URLs that are no longer part of active pools/registry
     try:
         settings = get_settings()
-        from ..state import registry_urls as _reg_urls
-        active: set[str] = set(settings.gen_urls() + settings.emb_urls() + _reg_urls())
+        from ..health import all_upstream_urls
+        active = set(all_upstream_urls(settings))
         # Trim health/meta/breakers to active set only to avoid duplicates from old ephemeral ports
         health = out.get("health", {}) or {}
         meta = out.get("meta", {}) or {}
@@ -83,7 +84,7 @@ async def upstreams_health():
         # Add/normalize category. Prefer existing category (from health poller/registry).
         # If missing or unknown, infer from configured pools or registry mapping.
         try:
-            gen_urls = set(settings.gen_urls())
+            gen_urls = set(settings.all_gen_urls())
             emb_urls = set(settings.emb_urls())
             from ..state import get_model_registry as _get_reg
             reg = _get_reg()
@@ -178,24 +179,10 @@ async def list_model_registry(_: dict = Depends(require_admin)):
 async def add_model_registry(body: RegistryEntry, _: dict = Depends(require_admin)):
     if not body.served_name or not body.url:
         raise HTTPException(status_code=400, detail="invalid_registry_entry")
-    register_model_endpoint(body.served_name, body.url, body.task or "generate")
-    # Persist registry to ConfigKV (best-effort)
-    try:
-        SessionLocal = _get_session()
-        if SessionLocal is not None:
-            from ..models import ConfigKV  # type: ignore
-            import json as _json
-            async with SessionLocal() as s:
-                val = _json.dumps(get_model_registry())
-                from sqlalchemy import select as _select
-                row = (await s.execute(_select(ConfigKV).where(ConfigKV.key == "model_registry"))).scalar_one_or_none()
-                if row:
-                    row.value = val
-                else:
-                    s.add(ConfigKV(key="model_registry", value=val))
-                await s.commit()
-    except Exception:
-        pass
+    if get_model_registry().get(body.served_name, {}).get("source") == "managed":
+        raise HTTPException(status_code=409, detail="managed_model")
+    register_model_endpoint(body.served_name, body.url, body.task or "generate", authoritative=True, source="manual")
+    await persist_model_registry()
     return {"status": "ok"}
 
 
@@ -203,24 +190,10 @@ async def add_model_registry(body: RegistryEntry, _: dict = Depends(require_admi
 async def remove_model_registry(served_name: str, _: dict = Depends(require_admin)):
     if not served_name:
         raise HTTPException(status_code=400, detail="invalid_served_name")
+    if get_model_registry().get(served_name, {}).get("source") == "managed":
+        raise HTTPException(status_code=409, detail="managed_model")
     unregister_model_endpoint(served_name)
-    # Persist after removal
-    try:
-        SessionLocal = _get_session()
-        if SessionLocal is not None:
-            from ..models import ConfigKV  # type: ignore
-            import json as _json
-            async with SessionLocal() as s:
-                val = _json.dumps(get_model_registry())
-                from sqlalchemy import select as _select
-                row = (await s.execute(_select(ConfigKV).where(ConfigKV.key == "model_registry"))).scalar_one_or_none()
-                if row:
-                    row.value = val
-                else:
-                    s.add(ConfigKV(key="model_registry", value=val))
-                await s.commit()
-    except Exception:
-        pass
+    await persist_model_registry()
     return {"status": "ok"}
 
 

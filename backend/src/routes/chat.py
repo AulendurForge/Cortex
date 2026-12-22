@@ -19,6 +19,7 @@ from sqlalchemy import select, delete
 from ..auth import require_user_session
 from ..state import MODEL_REGISTRY, HEALTH_STATE
 from ..config import get_settings
+from ..health import static_upstreams
 from ..models import ChatSession, ChatMessage, User
 
 logger = logging.getLogger(__name__)
@@ -159,49 +160,59 @@ def _generate_title(messages: List[ChatMessageSchema]) -> str:
 async def _running_models(include_embed: bool = False) -> List[RunningModelInfo]:
     """Models that can serve requests right now.
 
-    The supervisor is the source of truth for managed models (DB state ``running``); static
-    upstreams from VLLM_GEN_URLS/VLLM_EMB_URLS have no DB row and are taken from the registry when
-    the health poller has seen them recently. Embedding models are excluded from the chat picker
-    unless ``include_embed`` is set.
+    The supervisor owns managed names in every lifecycle state. Configured
+    static pools and manual routes need a fresh, successful health probe.
+    Only generation tasks qualify unless ``include_embed`` adds embeddings.
     """
-    import time
     from ..models import Model
-    from sqlalchemy import select
+
     settings = get_settings()
-    out: List[RunningModelInfo] = []
-    seen: set[str] = set()
+    pools = static_upstreams(settings)
+    out: dict[str, RunningModelInfo] = {}
+    managed: set[str] = set()
     SessionLocal = _get_session()
     if SessionLocal is not None:
         async with SessionLocal() as session:
-            rows = (await session.execute(select(Model).where(Model.state == "running", Model.archived == False))).scalars().all()  # noqa: E712
+            rows = (await session.execute(select(
+                Model.served_model_name, Model.state, Model.archived, Model.task, Model.engine_type
+            ))).all()
         for m in rows:
-            if not m.served_model_name:
+            name = m.served_model_name
+            if not name or not name.strip():
                 continue
-            seen.add(m.served_model_name)
-            out.append(RunningModelInfo(served_model_name=m.served_model_name, task=m.task or "generate",
-                                        engine_type=m.engine_type or "vllm", state="running"))
-    for name, meta in (MODEL_REGISTRY or {}).items():
-        if name in seen:
+            # Reserve inactive and archived names too. A healthy stale route
+            # must never override a stop, or turn an embedding model into chat.
+            managed.add(name)
+            if m.state == "running" and not m.archived:
+                out[name] = RunningModelInfo(served_model_name=name, task=m.task or "generate",
+                                             engine_type=m.engine_type or "vllm", state="running")
+    for name, meta in MODEL_REGISTRY.items():
+        if name in managed or not name.strip() or meta.get("source") == "managed":
             continue
-        url = str((meta or {}).get("url") or "")
-        h = HEALTH_STATE.get(url) or {}
-        if not url or not h.get("ok") or time.time() - float(h.get("ts", 0.0)) > settings.HEALTH_CHECK_TTL_SEC:
+        url = meta.get("url")
+        if not url or (url not in pools and meta.get("source") != "manual"):
             continue
-        out.append(RunningModelInfo(served_model_name=name, task=str((meta or {}).get("task") or "generate"),
-                                    engine_type=str((meta or {}).get("engine_type") or "vllm"), state="running"))
-    if not include_embed:
-        out = [m for m in out if not (m.task or "").lower().startswith("embed")]
-    return sorted(out, key=lambda m: m.served_model_name.lower())
+        if not _is_model_healthy(url, settings):
+            continue
+        task, engine = pools.get(url, ("generate", "vllm"))
+        out[name] = RunningModelInfo(served_model_name=name, task=meta.get("task") or task,
+                                     engine_type=meta.get("engine_type") or engine, state="running")
+
+    def selectable(model: RunningModelInfo) -> bool:
+        task = model.task.strip().lower()
+        return task in ("generate", "generation", "chat", "text-generation") or (include_embed and task.startswith("embed"))
+
+    return sorted(filter(selectable, out.values()), key=lambda m: m.served_model_name.lower())
 
 
 @router.get("/models/running", response_model=List[RunningModelInfo])
 async def list_running_models(include_embed: bool = False, user: dict = Depends(require_user_session)):
-    """Models available to chat with (running, non-embedding unless ``include_embed``).
+    """Running chat models, plus embeddings when requested.
     Accessible by any authenticated user."""
     return await _running_models(include_embed=include_embed)
 
 
-@router.get("/models/{model_name}/constraints", response_model=ModelConstraints)
+@router.get("/models/{model_name:path}/constraints", response_model=ModelConstraints)
 async def get_model_constraints(
     model_name: str,
     user: dict = Depends(require_user_session),

@@ -24,7 +24,7 @@ def models_dir(tmp_path, monkeypatch):
     base = tmp_path / "models"
     base.mkdir()
     real = docker_manager.get_settings()
-    patched = real.model_copy(update={"CORTEX_MODELS_DIR": str(base), "CORTEX_MODELS_DIR_HOST": str(base), "INTERNAL_VLLM_API_KEY": "internal-secret"})
+    patched = real.model_copy(update={"OFFLINE_MODE": False, "CORTEX_MODELS_DIR": str(base), "CORTEX_MODELS_DIR_HOST": str(base), "INTERNAL_VLLM_API_KEY": "internal-secret"})
     monkeypatch.setattr(docker_manager, "get_settings", lambda: patched)
     return base
 
@@ -297,3 +297,10 @@ def test_llamacpp_custom_short_alias_overrides(models_dir):
     m = _llama_model(models_dir, engine_startup_args_json=json.dumps([{"flag": "-c", "type": "int", "value": 65536}]))
     cmd = docker_manager._build_llamacpp_command(m)
     assert cmd.count("--ctx-size") == 1 and _flag_value(cmd, "--ctx-size") == "65536"
+
+def test_offline_vllm_uses_cached_repo_without_forwarding_hub_credentials(models_dir):
+    settings = docker_manager.get_settings().model_copy(update={"OFFLINE_MODE": True})
+    env = get_adapter("vllm").build_env(_vllm_model(), settings, hf_token="fixture")
+    assert env["HF_HUB_OFFLINE"] == "1"
+    assert env["HF_HUB_DISABLE_TELEMETRY"] == env["VLLM_NO_USAGE_STATS"] == "1"
+    assert "HF_TOKEN" not in env and "HUGGING_FACE_HUB_TOKEN" not in env

@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   backend-unit:
-    name: Backend unit tests
+    name: Backend unit and isolated integration tests
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -50,6 +50,31 @@ jobs:
         run: |
           mkdir -p /tmp/cortex-models
           python -m pytest -q -m "not live and not integration"
+
+      - name: Test gateway workflows against the disposable database
+        run: |
+          set -eu
+          export CORTEX_TEST_ISOLATED=1 CORTEX_TEST_ISOLATED_DB_PORT="$POSTGRES_PORT"
+          export CORTEX_GATEWAY_URL=http://127.0.0.1:28084
+          export CORTEX_MODELS_DIR="$RUNNER_TEMP/models" CORTEX_EXPORT_DIR="$RUNNER_TEMP/exports"
+          export CORTEX_TRANSFER_DIRS="$CORTEX_EXPORT_DIR" HF_CACHE_DIR="$RUNNER_TEMP/hf"
+          export DOCKER_HOST="unix://$RUNNER_TEMP/no-docker.sock"
+          export OFFLINE_MODE=true REQUIRE_IMAGE_PRECACHE=true HF_HUB_OFFLINE=1
+          export VLLM_GEN_URLS="" VLLM_EMB_URLS="" LLAMACPP_GEN_URLS=""
+          export ADMIN_BOOTSTRAP_PASSWORD="$(openssl rand -hex 32)"
+          export CORTEX_TEST_ADMIN_PASS="$ADMIN_BOOTSTRAP_PASSWORD"
+          export SESSION_SECRET="$(openssl rand -hex 32)"
+          echo "::add-mask::$ADMIN_BOOTSTRAP_PASSWORD"
+          echo "::add-mask::$SESSION_SECRET"
+          mkdir -p "$CORTEX_MODELS_DIR" "$CORTEX_EXPORT_DIR" "$HF_CACHE_DIR"
+          python -m uvicorn src.main:app --host 127.0.0.1 --port 28084 --no-access-log &
+          gateway_pid=$!
+          trap 'kill "$gateway_pid" 2>/dev/null || true' EXIT
+          curl -fsS --retry 20 --retry-delay 1 --retry-connrefused "$CORTEX_GATEWAY_URL/health"
+          kill -0 "$gateway_pid"
+          python -m pytest -q src/tests -m integration \
+            --ignore=src/tests/test_bundles_integration.py \
+            --deselect=src/tests/test_model_crud_api.py::test_start_without_files_fails_cleanly_then_stop
 
       - name: Remove test database
         if: always()

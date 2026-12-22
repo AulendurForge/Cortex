@@ -1,5 +1,5 @@
 from fastapi import APIRouter, HTTPException, Depends
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from datetime import datetime
 from typing import Optional
@@ -11,7 +11,8 @@ def _get_session() -> Optional[object]:
         return None
 from ..models import APIKey, User
 from ..crypto import generate_api_key, hash_key
-from ..auth import require_user_session, require_admin
+from ..auth import require_user_session
+from .orgs import validate_org_id
 from ..utils.ip_utils import ensure_host_ip_in_allowlist, validate_allowlist
 from datetime import timezone
 
@@ -34,7 +35,7 @@ def _utc(dt: datetime | None) -> datetime | None:
 
 
 class CreateKeyRequest(BaseModel):
-    scopes: str = "chat,completions,embeddings"
+    scopes: str = Field(default="chat,completions,embeddings", max_length=128)
     expires_at: datetime | None = None
     ip_allowlist: str = ""
     user_id: int | None = None
@@ -169,7 +170,7 @@ async def list_my_keys(include_disabled: bool = False, user = Depends(require_us
 
 
 class CreateMyKeyRequest(BaseModel):
-    scopes: str = "chat,completions,embeddings"
+    scopes: str = Field(default="chat,completions,embeddings", max_length=128)
     expires_at: datetime | None = None
     ip_allowlist: str = ""
 
@@ -216,22 +217,17 @@ async def create_key(body: CreateKeyRequest):
     SessionLocal = _get_session()
     if SessionLocal is None:
         raise HTTPException(status_code=503, detail="Database not ready")
-    token, prefix = generate_api_key()
-    hashed = hash_key(token)
     final_allowlist = _check_allowlist(body.ip_allowlist)
     async with SessionLocal() as session:
-        rec = APIKey(prefix=prefix, hash=hashed, scopes=body.scopes, expires_at=_utc(body.expires_at), ip_allowlist=final_allowlist)
-        # attribution (optional)
-        try:
-            if body.user_id is not None:
-                rec.user_id = body.user_id
-        except Exception:
-            pass
-        try:
-            if body.org_id is not None:
-                rec.org_id = body.org_id
-        except Exception:
-            pass
+        await validate_org_id(session, body.org_id)
+        if body.user_id is not None and await session.scalar(select(User.id).where(User.id == body.user_id)) is None:
+            raise HTTPException(status_code=422, detail="user_not_found")
+        token, prefix = generate_api_key()
+        rec = APIKey(
+            prefix=prefix, hash=hash_key(token), scopes=body.scopes,
+            expires_at=_utc(body.expires_at), ip_allowlist=final_allowlist,
+            user_id=body.user_id, org_id=body.org_id,
+        )
         session.add(rec)
         await session.commit()
         await session.refresh(rec)

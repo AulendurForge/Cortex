@@ -93,8 +93,9 @@ services:
       CONCURRENCY_LIMIT_ENABLED: ${CONCURRENCY_LIMIT_ENABLED:-true}
       MAX_CONCURRENT_STREAMS_PER_ID: ${MAX_CONCURRENT_STREAMS_PER_ID:-5}
       # --- static upstream pools (optional) ---
-      VLLM_GEN_URLS: ${VLLM_GEN_URLS:-}
-      VLLM_EMB_URLS: ${VLLM_EMB_URLS:-}
+      VLLM_GEN_URLS: "${VLLM_GEN_URLS:-}"
+      VLLM_EMB_URLS: "${VLLM_EMB_URLS:-}"
+      LLAMACPP_GEN_URLS: "${LLAMACPP_GEN_URLS:-}"
       # --- storage ---
       CORTEX_MODELS_DIR: /var/cortex/models
       HF_CACHE_DIR: /var/cortex/hf-cache

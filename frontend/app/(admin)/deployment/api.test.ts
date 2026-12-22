@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  BundleSummarySchema, ExportPlanSchema, ImportArtifactsSchema, JobSchema, JobStatusResponseSchema, LocationsResponseSchema, ScanResultSchema,
+  BundleSummarySchema, ExportPlanSchema, ImagesResponseSchema, ImportArtifactsSchema, JobSchema, JobStatusResponseSchema, LocationsResponseSchema, ScanResultSchema,
   flattenLocations, formatBytes, formatDuration, isBundleOk, isJobActive, isScanModelOk, relativeTime, toMillis,
 } from './api';
 
@@ -126,5 +126,17 @@ describe('plan / scan / artifacts schemas', () => {
     const a = ImportArtifactsSchema.parse({ images: [{ ref: 'a:1', status: 'loaded', tags: ['a:1'] }], models: [{ served_model_name: 'ok-2', status: 'created', model_id: 9 }], db_dump_available: true });
     expect(a.models[0]?.model_id).toBe(9);
     expect(ImportArtifactsSchema.safeParse({ images: [], models: [{ served_model_name: 'x', status: 'vanished', model_id: 1 }], db_dump_available: false }).success).toBe(false);
+  });
+});
+
+describe('transfer image availability', () => {
+  it('requires explicit permission to offer a download', () => {
+    expect(ImagesResponseSchema.parse({ images: [] }).pull_allowed).toBe(false);
+    expect(ImagesResponseSchema.parse({ images: [], pull_allowed: true }).pull_allowed).toBe(true);
+  });
+
+  it('distinguishes unavailable Docker from an empty cache', () => {
+    expect(ImagesResponseSchema.parse({ images: [], docker_available: false }).docker_available).toBe(false);
+    expect(ImagesResponseSchema.parse({ images: [] }).docker_available).toBe(true);
   });
 });

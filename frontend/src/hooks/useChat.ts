@@ -2,7 +2,7 @@
  * useChat - chat state, streaming and per-message metrics for the playground.
  */
 
-import { useState, useCallback, useRef } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { streamChat, ChatMessage as ApiChatMessage, ChatError, StreamChatOptions } from '../lib/chat-client';
 import { safeUuid } from '../lib/api-clients';
 
@@ -66,15 +66,32 @@ export function useChat(options: UseChatOptions) {
   const [error, setError] = useState<string | null>(null);
   const [currentMetrics, setCurrentMetrics] = useState<ChatMetrics>({ tokensPerSec: 0, ttftMs: null });
 
+  /** Controller of the current run; a run that no longer owns it must not touch state. */
   const abortRef = useRef<AbortController | null>(null);
   const streamingRef = useRef(false);
+  const mountedRef = useRef(false);
   const messagesRef = useRef<ChatMessage[]>([]);
   messagesRef.current = messages;
+
+  /** Abort the current run and disown it, so its late chunks or errors cannot reach a newer conversation. */
+  const detachRun = useCallback(() => {
+    const controller = abortRef.current;
+    abortRef.current = null;
+    streamingRef.current = false;
+    controller?.abort();
+  }, []);
+
+  // Leaving the page must not leave the engine generating a reply nobody will see.
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; detachRun(); };
+  }, [detachRun]);
 
   const run = useCallback(async (userMessage: ChatMessage, history: ApiChatMessage[]) => {
     const assistantId = safeUuid();
     setMessages((prev) => [...prev, { id: assistantId, role: 'assistant', content: '', timestamp: Date.now(), status: 'streaming' }]);
-    abortRef.current = new AbortController();
+    const controller = new AbortController();
+    abortRef.current = controller;
     const m = { startTime: Date.now(), firstTokenTime: 0, chunkCount: 0 };
     setCurrentMetrics({ tokensPerSec: 0, ttftMs: null });
     let accumulated = '';
@@ -82,17 +99,19 @@ export function useChat(options: UseChatOptions) {
     let reportedTps: number | undefined;
 
     const streamOptions: StreamChatOptions = {
-      signal: abortRef.current.signal,
+      signal: controller.signal,
       maxTokens: options.maxTokens,
       temperature: options.temperature,
       topP: options.topP,
       onFirstToken: () => {
         m.firstTokenTime = Date.now();
+        if (abortRef.current !== controller) return;
         setCurrentMetrics((prev) => ({ ...prev, ttftMs: m.firstTokenTime - m.startTime }));
       },
     };
     try {
       for await (const chunk of streamChat(options.model, [...history, { role: 'user', content: userMessage.content }], streamOptions)) {
+        if (abortRef.current !== controller) return;
         if (chunk.type === 'content') {
           accumulated += chunk.content;
           m.chunkCount++;
@@ -116,7 +135,9 @@ export function useChat(options: UseChatOptions) {
         }
       }
     } catch (err) {
-      if ((err as Error).name === 'AbortError') {
+      if (abortRef.current !== controller) return;
+      // browsers differ in what an aborted body read throws, so trust the signal over the error name
+      if (controller.signal.aborted || (err as Error).name === 'AbortError') {
         // user stopped the reply: keep what arrived, but never replay it to the model
         setMessages((prev) => prev.map((x) => (x.id === assistantId ? { ...x, content: accumulated, status: 'cancelled' } : x)));
       } else {
@@ -127,15 +148,17 @@ export function useChat(options: UseChatOptions) {
         setMessages((prev) => prev.filter((x) => x.id !== assistantId).map((x) => (x.id === userMessage.id ? { ...x, status: 'failed', error: msg } : x)));
       }
     } finally {
-      streamingRef.current = false;
-      setIsStreaming(false);
-      abortRef.current = null;
+      if (abortRef.current === controller) {
+        streamingRef.current = false;
+        setIsStreaming(false);
+        abortRef.current = null;
+      }
     }
   }, [options]);
 
   const sendMessage = useCallback(async (content: string) => {
     const text = content.trim();
-    if (!text || streamingRef.current || !options.model) return;
+    if (!text || streamingRef.current || !mountedRef.current || !options.model) return;
     streamingRef.current = true;
     setIsStreaming(true);
     setError(null);
@@ -155,18 +178,20 @@ export function useChat(options: UseChatOptions) {
     setError(null);
     const history = conversationHistory(messagesRef.current.filter((x) => x.id !== failed.id));
     const retried: ChatMessage = { ...failed, status: undefined, error: undefined, timestamp: Date.now() };
-    setMessages((prev) => prev.map((x) => (x.id === failed.id ? retried : x)));
+    // move it to the end: the reply is appended there, and later turns may already exist
+    setMessages((prev) => [...prev.filter((x) => x.id !== failed.id), retried]);
     await run(retried, history);
   }, [run]);
 
   const stopStreaming = useCallback(() => { abortRef.current?.abort(); }, []);
 
   const clearChat = useCallback(() => {
-    abortRef.current?.abort();
+    detachRun();
+    setIsStreaming(false);
     setMessages([]);
     setError(null);
     setCurrentMetrics({ tokensPerSec: 0, ttftMs: null });
-  }, []);
+  }, [detachRun]);
 
   const clearError = useCallback(() => setError(null), []);
 

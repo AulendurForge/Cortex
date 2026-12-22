@@ -1,7 +1,7 @@
 """Transfer bundle round trip against the running gateway: export -> scan -> import.
 
 Uses a tiny image imported from an in-memory tarball (no pull) and a fake one-file model in the
-models directory, so it runs in seconds. Marked integration (needs the live gateway, admin/admin).
+models directory, so it runs in seconds. Marked integration (needs an isolated gateway with Docker access).
 """
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ import pytest
 BASE = os.environ.get("CORTEX_GATEWAY_URL", "http://127.0.0.1:8084").rstrip("/")
 MODELS_DIR = os.environ.get("CORTEX_MODELS_DIR", "/var/cortex/models")
 EXPORT_DIR = os.environ.get("CORTEX_EXPORT_DIR", "/var/cortex/exports")
-IMAGE = "cortex-bundle-test:1"
+IMAGE = f"cortex-bundle-test:{uuid.uuid4().hex}"
 
 
 def _gateway_up() -> bool:
@@ -116,7 +116,7 @@ def test_bundle_round_trip(client, tiny_image, fake_model):
                     f"models/{fake_model['served']}/manifest.json",
                     f"models/{fake_model['served']}/files/{fake_model['folder']}/weights.bin"):
             assert os.path.isfile(os.path.join(bundle_dir, rel)), rel
-        assert os.path.isfile(os.path.join(bundle_dir, "images", "cortex-bundle-test__1.tar"))
+        assert os.path.isfile(os.path.join(bundle_dir, "images", IMAGE.replace(":", "__") + ".tar"))
         # a second export to the same name is refused
         assert client.post("/admin/bundles/export", json=req).status_code == 400
         # paths outside the transfer roots are refused

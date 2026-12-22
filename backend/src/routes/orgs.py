@@ -1,24 +1,31 @@
 from fastapi import APIRouter, HTTPException, Depends
-from pydantic import BaseModel
+from pydantic import BaseModel, StringConstraints
 from sqlalchemy import select
-from typing import Optional
+from typing import Annotated
 from ..config import get_settings
 
 
 router = APIRouter()
+OrgName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
 
 
 class OrgCreate(BaseModel):
-    name: str
+    name: OrgName
 
 
 class OrgUpdate(BaseModel):
-    name: Optional[str] = None
+    name: OrgName | None = None
 
 
 class OrgOut(BaseModel):
     id: int
     name: str
+
+
+async def validate_org_id(session, org_id: int | None) -> None:
+    from ..models import Organization
+    if org_id is not None and await session.get(Organization, org_id) is None:
+        raise HTTPException(status_code=422, detail="org_not_found")
 
 
 def _get_session():
@@ -72,6 +79,9 @@ async def update_org(org_id: int, body: OrgUpdate):
         if not org:
             raise HTTPException(status_code=404, detail="not_found")
         if body.name is not None:
+            duplicate = select(Organization.id).where(Organization.name == body.name, Organization.id != org_id)
+            if await session.scalar(duplicate) is not None:
+                raise HTTPException(status_code=409, detail="name_exists")
             org.name = body.name
         await session.commit()
         await session.refresh(org)

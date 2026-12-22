@@ -270,7 +270,7 @@ Use a smaller "draft" model to accelerate inference:
 - Same output quality
 - Best with matching architectures
 
-See [llama.cpp Guide](llamaCPP.md#speculative-decoding) for details.
+See [llama.cpp Guide](llamaCPP.md#adapters-speculative-decoding-multimodal) for details.
 
 ---
 

@@ -21,6 +21,8 @@ LIVE_MODULES = {
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     for item in items:
         name = item.path.name
+        if item.get_closest_marker("live") or item.get_closest_marker("integration"):
+            continue
         if name in LIVE_MODULES:
             item.add_marker(pytest.mark.live)
         elif name in INTEGRATION_MODULES:

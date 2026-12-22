@@ -26,7 +26,7 @@ from ..config import get_settings
 from ..engines import ConfigError, get_adapter
 from ..metrics import MODEL_START_SECONDS, MODEL_START_TOTAL, MODEL_STATE_TRANSITIONS
 from ..models import Model
-from ..state import register_model_endpoint, unregister_model_endpoint
+from ..state import HEALTH_STATE, MODEL_REGISTRY, register_model_endpoint, unregister_model_endpoint
 from .registry_persistence import persist_model_registry
 
 logger = logging.getLogger(__name__)
@@ -150,21 +150,31 @@ class ModelSupervisor:
     async def _register(self, m: Model) -> None:
         if not m.served_model_name:
             return
+        if m.archived:
+            await self._unregister(m)
+            return
         url = await self.model_url(m)
+        previous = MODEL_REGISTRY.get(m.served_model_name, {})
         register_model_endpoint(
             m.served_model_name, url, m.task or "generate",
             engine_type=m.engine_type or "vllm",
             request_defaults_json=getattr(m, "request_defaults_json", None),
             request_timeout_sec=getattr(m, "request_timeout_sec", None),
             stream_timeout_sec=getattr(m, "stream_timeout_sec", None),
-            authoritative=True,
+            authoritative=True, source="managed",
         )
-        await persist_model_registry()
+        # Registration follows a successful readiness probe. The separate
+        # upstream poller can be disabled or have a longer interval.
+        HEALTH_STATE[url] = {"ok": True, "ts": time.time()}
+        # Only manual routes are durable. Reconciliation normally needs no write.
+        if previous.get("source") == "manual":
+            await persist_model_registry()
 
     async def _unregister(self, m: Model) -> None:
-        if m.served_model_name:
+        self._dead_counts.pop(m.id, None)
+        entry = MODEL_REGISTRY.get(m.served_model_name)
+        if entry and entry.get("source") in (None, "managed"):
             unregister_model_endpoint(m.served_model_name)
-            await persist_model_registry()
 
     # ------------------------------------------------------------------ launch
     async def launch(self, model_id: int) -> dict[str, Any]:
@@ -174,6 +184,7 @@ class ModelSupervisor:
                 m = await self._get(session, model_id)
                 if m.state in ("starting", "loading"):
                     raise SupervisorError(409, f"model is already {m.state}")
+                await self._unregister(m)
                 settings = get_settings()
                 adapter = get_adapter(m.engine_type)
                 # Validate before touching Docker
@@ -288,13 +299,13 @@ class ModelSupervisor:
         async with SessionLocal() as session:
             m = await self._get(session, model_id)
         await self._set_state(model_id, "stopping", None)
+        await self._unregister(m)
         try:
             await asyncio.to_thread(dm.stop_container_for_model, m)
         except Exception as e:
             logger.exception("stop failed for model %s", model_id)
             await self._set_state(model_id, "failed", f"stop_failed: {e}"[:500])
             raise SupervisorError(500, f"stop_failed: {e}")
-        await self._unregister(m)
         await self._set_state(model_id, "stopped", None, container_name=None, port=None)
         return {"status": "stopped"}
 
@@ -314,20 +325,25 @@ class ModelSupervisor:
 
     async def delete_cleanup(self, model_id: int) -> None:
         """Stop the container and drop the route before the row is deleted."""
-        tracker = self._trackers.pop(model_id, None)
-        if tracker and not tracker.done():
-            tracker.cancel()
-        SessionLocal = self._session_factory()
-        async with SessionLocal() as session:
-            m = await self._get(session, model_id)
-        try:
-            await asyncio.to_thread(dm.stop_container_for_model, m)
-        except Exception as e:
-            logger.warning("cleanup stop for model %s: %s", model_id, e)
-        await self._unregister(m)
+        async with self._lock(model_id):
+            tracker = self._trackers.pop(model_id, None)
+            if tracker and not tracker.done():
+                tracker.cancel()
+            SessionLocal = self._session_factory()
+            async with SessionLocal() as session:
+                m = await self._get(session, model_id)
+            await self._unregister(m)
+            try:
+                await asyncio.to_thread(dm.stop_container_for_model, m)
+            except Exception as e:
+                logger.warning("cleanup stop for model %s: %s", model_id, e)
 
     # ------------------------------------------------------------------ readiness
     async def readiness(self, model_id: int) -> dict[str, Any]:
+        async with self._lock(model_id):
+            return await self._readiness_locked(model_id)
+
+    async def _readiness_locked(self, model_id: int) -> dict[str, Any]:
         SessionLocal = self._session_factory()
         async with SessionLocal() as session:
             m = await self._get(session, model_id)
@@ -341,7 +357,7 @@ class ModelSupervisor:
         if p.status == "ready":
             if m.state != "running":
                 await self._set_state(model_id, "running", None)
-                await self._register(m)
+            await self._register(m)
             return {"status": "ready"}
         if p.status == "dead":
             await self._set_state(model_id, "failed", f"engine_unhealthy: {p.detail}")
@@ -357,42 +373,53 @@ class ModelSupervisor:
         except SupervisorError:
             return
         async with SessionLocal() as session:
-            rows = (await session.execute(select(Model).where(Model.state.in_(ACTIVE_STATES + ("stopping",))))).scalars().all()
-        for m in rows:
+            ids = (await session.execute(select(Model.id).where(Model.state.in_(ACTIVE_STATES + ("stopping",))))).scalars().all()
+        for model_id in ids:
             try:
-                status = await asyncio.to_thread(dm.container_status, m)
-                if m.state == "stopping":
-                    await self._set_state(m.id, "stopped", None, container_name=None, port=None)
-                    await self._unregister(m)
+                # A stop/relaunch may have happened since the initial query.
+                lock = self._lock(model_id)
+                if lock.locked():
                     continue
-                if status is None:
-                    await self._set_state(m.id, "failed", "container_not_found_on_reconcile" if not startup else "container_missing_after_gateway_restart")
-                    await self._unregister(m)
-                    continue
-                if status not in ("running", "created", "restarting"):
-                    await self._set_state(m.id, "failed", f"container_{status}")
-                    await self._unregister(m)
-                    continue
-                if m.state in ("starting", "loading"):
-                    if m.id not in self._trackers or self._trackers[m.id].done():
-                        if m.state == "starting":
-                            await self._set_state(m.id, "loading", None)
-                        self._start_tracker(m.id)
-                    continue
-                # running: verify health, re-register after a gateway restart
-                p = await self.probe(m)
-                if p.status == "ready":
-                    self._dead_counts.pop(m.id, None)
-                    if startup:
-                        await self._register(m)
-                elif p.status == "dead" or self._dead_counts.get(m.id, 0) >= 3:
-                    await self._set_state(m.id, "failed", f"engine_unhealthy: {p.detail}")
-                    await self._unregister(m)
-                    self._dead_counts.pop(m.id, None)
-                else:
-                    self._dead_counts[m.id] = self._dead_counts.get(m.id, 0) + 1
+                async with lock:
+                    async with SessionLocal() as session:
+                        current = await self._get(session, model_id)
+                    if current.state not in ACTIVE_STATES + ("stopping",):
+                        continue
+                    await self._reconcile_model(current, startup)
             except Exception:
-                logger.exception("reconcile failed for model %s", m.id)
+                logger.exception("reconcile failed for model %s", model_id)
+
+    async def _reconcile_model(self, m: Model, startup: bool) -> None:
+        status = await asyncio.to_thread(dm.container_status, m)
+        if m.state == "stopping":
+            await self._set_state(m.id, "stopped", None, container_name=None, port=None)
+            await self._unregister(m)
+            return
+        if status is None:
+            await self._set_state(m.id, "failed", "container_not_found_on_reconcile" if not startup else "container_missing_after_gateway_restart")
+            await self._unregister(m)
+            return
+        if status not in ("running", "created", "restarting"):
+            await self._set_state(m.id, "failed", f"container_{status}")
+            await self._unregister(m)
+            return
+        if m.state in ("starting", "loading"):
+            if m.id not in self._trackers or self._trackers[m.id].done():
+                if m.state == "starting":
+                    await self._set_state(m.id, "loading", None)
+                self._start_tracker(m.id)
+            return
+        # Rebuild even after startup: a container may still be warming up
+        # when the gateway makes its first pass.
+        p = await self.probe(m)
+        if p.status == "ready":
+            self._dead_counts.pop(m.id, None)
+            await self._register(m)
+        elif p.status == "dead" or self._dead_counts.get(m.id, 0) >= 3:
+            await self._set_state(m.id, "failed", f"engine_unhealthy: {p.detail}")
+            await self._unregister(m)
+        else:
+            self._dead_counts[m.id] = self._dead_counts.get(m.id, 0) + 1
 
     async def run_forever(self) -> None:
         settings = get_settings()

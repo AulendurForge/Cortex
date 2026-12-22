@@ -1,4 +1,3 @@
-import json
 from typing import List, Optional
 from fastapi import FastAPI, Request, Depends, HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse, Response
@@ -22,12 +21,12 @@ import asyncio
 import redis.asyncio as redis_async
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
 from .models import Base
-from .health import poll_upstreams_periodically
+from .health import poll_upstreams_periodically, static_upstreams
 from .otel import init_otel_if_enabled
 from fastapi.middleware.cors import CORSMiddleware
 import os
 import uuid
-from .state import set_model_registry as _set_model_registry
+from .services.registry_persistence import restore_model_registry
 from .auth import require_admin, load_or_create_session_secret
 from .services.model_supervisor import supervisor
 from .services.migrations import run_migrations
@@ -242,6 +241,7 @@ async def on_startup():
         raise
     # Session signing secret (from SESSION_SECRET or persisted in config_kv)
     await load_or_create_session_secret(SessionLocal)
+    await restore_model_registry(SessionLocal, set(static_upstreams(settings)))
     # Background health poller (optional)
     try:
         if settings.HEALTH_POLL_SEC > 0:
@@ -250,24 +250,6 @@ async def on_startup():
         _bg_health_task = None
     # OpenTelemetry (optional)
     init_otel_if_enabled()
-
-    # Load persisted model registry from ConfigKV if present (best-effort)
-    try:
-        from sqlalchemy import select as _select  # type: ignore
-        from .models import ConfigKV  # type: ignore
-        if SessionLocal is not None:
-            async with SessionLocal() as session:  # type: ignore
-                res = await session.execute(_select(ConfigKV).where(ConfigKV.key == "model_registry"))
-                row = res.scalar_one_or_none()
-                if row and getattr(row, "value", None):
-                    try:
-                        data = json.loads(row.value)
-                        if isinstance(data, dict):
-                            _set_model_registry(data)
-                    except Exception:
-                        pass
-    except Exception:
-        pass
 
     # Model lifecycle supervisor: reconciles DB ↔ containers ↔ registry and tracks startups
     supervisor.start_background()

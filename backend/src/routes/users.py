@@ -6,6 +6,7 @@ from typing import Literal, Optional
 from ..config import get_settings
 from ..crypto import pwd_context
 from ..auth import require_admin
+from .orgs import validate_org_id
 
 
 router = APIRouter()
@@ -133,6 +134,7 @@ async def create_user(body: UserCreate):
         exists = (await session.execute(select(User).where(User.username == body.username))).scalar_one_or_none()
         if exists:
             raise HTTPException(status_code=409, detail="username_exists")
+        await validate_org_id(session, body.org_id)
         user = User(
             username=body.username,
             password_hash=pwd_context.hash(body.password),
@@ -161,6 +163,7 @@ async def update_user(user_id: int, body: UserUpdate, me: dict = Depends(require
             raise HTTPException(status_code=409, detail="cannot demote or disable the last active admin")
         if user.username == me.get("username") and loses_admin:
             raise HTTPException(status_code=409, detail="you cannot demote or disable your own account")
+        await validate_org_id(session, body.org_id)
         if body.password is not None:
             user.password_hash = pwd_context.hash(body.password)
         if body.role is not None:

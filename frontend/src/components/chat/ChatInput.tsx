@@ -10,7 +10,8 @@ import { estimateTokens } from '../../lib/chat-client';
 import { cn } from '../../lib/cn';
 
 interface ChatInputProps {
-  onSend: (message: string) => void;
+  /** Resolve to `false` when the message was not accepted, so the text is put back for another try. */
+  onSend: (message: string) => void | Promise<boolean | void>;
   onStop?: () => void;
   disabled?: boolean;
   isStreaming?: boolean;
@@ -46,8 +47,11 @@ export function ChatInput({
 
   const handleSend = () => {
     if (!value.trim() || disabled || isStreaming || isOverLimit) return;
-    onSend(value.trim());
+    const text = value.trim();
     setValue('');
+    void Promise.resolve(onSend(text)).then((accepted) => {
+      if (accepted === false) setValue((current) => current || text);
+    });
     // Reset textarea height
     if (textareaRef.current) {
       textareaRef.current.style.height = 'auto';
@@ -55,8 +59,8 @@ export function ChatInput({
   };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    // Enter to send, Shift+Enter for newline
-    if (e.key === 'Enter' && !e.shiftKey) {
+    // Enter to send, Shift+Enter for newline; Enter that confirms an IME composition is not a send
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
       handleSend();
     }

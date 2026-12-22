@@ -68,8 +68,9 @@ services:
       CORS_ALLOW_ORIGINS: http://${HOST_IP:-localhost}:${FRONTEND_PORT:-3001},http://localhost:${FRONTEND_PORT:-3001},http://127.0.0.1:${FRONTEND_PORT:-3001}
       REQUEST_MAX_BODY_BYTES: ${REQUEST_MAX_BODY_BYTES:-8388608}
       # --- static upstream pools (optional; managed models register themselves) ---
-      VLLM_GEN_URLS: ""
-      VLLM_EMB_URLS: ""
+      VLLM_GEN_URLS: "${VLLM_GEN_URLS:-}"
+      VLLM_EMB_URLS: "${VLLM_EMB_URLS:-}"
+      LLAMACPP_GEN_URLS: "${LLAMACPP_GEN_URLS:-}"
       # --- storage: container paths + the host paths handed to model containers ---
       CORTEX_MODELS_DIR: /var/cortex/models
       HF_CACHE_DIR: /var/cortex/hf-cache

@@ -20,9 +20,9 @@
 | **Multi-part GGUF** | Native llama.cpp support for split files (no merge required) | [Multi-Part GGUF](../models/gguf-multipart.md) |
 | **Quantization Indicators** | Quality/speed bars for Q4_K_M, Q8_0, etc. | [GGUF Format Guide](../models/gguf-format.md#quantization-levels) |
 | **Architecture Compatibility** | vLLM vs llama.cpp support badges per architecture | [GGUF Format Guide](../models/gguf-format.md#architecture-compatibility) |
-| **Speculative Decoding** | Draft model support for llama.cpp throughput boost | [llama.cpp Guide](../models/llamaCPP.md#speculative-decoding) |
+| **Speculative Decoding** | Draft model support for llama.cpp throughput boost | [llama.cpp Guide](../models/llamaCPP.md#adapters-speculative-decoding-multimodal) |
 | **Tokenizer Suggestions** | Auto-suggest HF tokenizer repos based on model name | [GGUF Format Guide](../models/gguf-format.md#tokenizer-requirements) |
-| **vLLM GGUF Format** | Weight format control (auto/gguf/ggml) for vLLM | [vLLM Guide](../models/vllm.md#gguf-support-experimental) |
+| **vLLM GGUF Format** | Weight format control (auto/gguf/ggml) for vLLM | [vLLM Guide](../models/vllm.md#gguf-under-vllm) |
 | **Flash Attention Check** | GPU compute capability detection for FA2 support | [Admin API](../api/admin-api.md#gpu-metrics-response-enhanced) |
 | **SafeTensor Display** | Metadata display for SafeTensor models | Frontend UI |
 

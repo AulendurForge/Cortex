@@ -6,7 +6,7 @@ from `.env.example`) overrides them for both `make` and `docker compose`. `backe
 only when the gateway runs outside Docker (`backend/.env.example`).
 
 Image tags are **not** configured here: they come from `versions.env`
-([see Operations → Offline deployment](../operations/offline-deployment.md#pinned-images)).
+([see Operations → Offline deployment](../operations/offline-deployment.md#1-program-bundle-connected-host-once-per-cortex-version)).
 
 ## Gateway settings
 
@@ -53,7 +53,7 @@ Image tags are **not** configured here: they come from `versions.env`
 | `CORTEX_MODELS_DIR_HOST` / `HF_CACHE_DIR_HOST` | same as container path | **Host** paths bind-mounted into model containers (compose passes them). |
 | `VLLM_IMAGE` | `vllm/vllm-openai:v0.28.0` | Default vLLM image (CUDA 13, driver >= 580; `v0.28.0-cu129` for 550-579). |
 | `LLAMACPP_IMAGE` | `ghcr.io/ggml-org/llama.cpp:server-cuda-b10731` | Default llama.cpp image. |
-| `OFFLINE_MODE` | `false` | Never pull images; fail fast when one is missing. |
+| `OFFLINE_MODE` | `false` | Block image pulls, remote model inspection and vLLM Hub downloads. Pre-stage all required files. |
 | `OFFLINE_MODE_AUTO_DETECT` | `true` | Treat the host as offline when the registry is unreachable. |
 | `REQUIRE_IMAGE_PRECACHE` | `false` | Strict: refuse to start a model whose image is not cached. |
 | `IMAGE_PULL_TIMEOUT` | `600` | Seconds allowed for a pull. |
@@ -62,7 +62,7 @@ Image tags are **not** configured here: they come from `versions.env`
 | `LLAMACPP_METRICS_ENABLED` / `LLAMACPP_SLOTS_ENABLED` / `LLAMACPP_LOG_TIMESTAMPS` | `true` | `--metrics`, `--slots`, `--log-timestamps`. |
 | `STOP_MODELS_ON_SHUTDOWN` | `false` | Stop managed containers when the gateway exits (default: leave them; the supervisor re-adopts them). |
 | `MODEL_RECONCILE_SEC` | `15` | Supervisor loop: DB state vs containers vs registry. |
-| `VLLM_GEN_URLS` / `VLLM_EMB_URLS` / `LLAMACPP_GEN_URLS` | `http://localhost:8001` / `:8002` / `""` | **Optional** static upstream pools for engines you run yourself. Compose sets them empty; managed models register themselves. |
+| `VLLM_GEN_URLS` / `VLLM_EMB_URLS` / `LLAMACPP_GEN_URLS` | `http://localhost:8001` / `:8002` / `""` | **Optional** static upstream pools for engines you run yourself. Compose defaults to empty pools. Managed models register themselves. Use the embedding pool for both engines. |
 
 Removed in 0.2: `LLAMACPP_DEFAULT_NGL`, `LLAMACPP_DEFAULT_BATCH_SIZE`, `LLAMACPP_DEFAULT_UBATCH_SIZE`,
 `LLAMACPP_DEFAULT_THREADS`, `LLAMACPP_DEFAULT_CONTEXT`, `LLAMACPP_MAX_PARALLEL`,

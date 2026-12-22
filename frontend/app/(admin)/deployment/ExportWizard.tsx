@@ -43,7 +43,10 @@ export function ExportWizard({ ctl }: { ctl: JobController }) {
   const [selectedModels, setSelectedModels] = React.useState<number[]>([]);
   const [includeModelFiles, setIncludeModelFiles] = React.useState(true);
   const [includeDb, setIncludeDb] = React.useState(false);
-  const [pullMissing, setPullMissing] = React.useState(true);
+  const [pullRequested, setPullRequested] = React.useState(true);
+  const dockerUnavailable = images.data?.docker_available === false;
+  const pullAllowed = images.data?.pull_allowed === true && !dockerUnavailable;
+  const pullMissing = pullAllowed && pullRequested;
   const [notes, setNotes] = React.useState('');
   const [startError, setStartError] = React.useState<string | null>(null);
 
@@ -95,7 +98,7 @@ export function ExportWizard({ ctl }: { ctl: JobController }) {
 
   const imagesByRole = React.useMemo(() => {
     const g: Record<ImageRole, ImageOption[]> = { engine: [], infra: [], program: [], deps: [] };
-    for (const i of images.data ?? []) g[i.role].push(i);
+    for (const i of images.data?.images ?? []) g[i.role].push(i);
     return g;
   }, [images.data]);
   const requiredByModels = React.useMemo(() => new Set((planData?.models ?? []).map((m) => m.engine_image)), [planData?.models]);
@@ -112,7 +115,9 @@ export function ExportWizard({ ctl }: { ctl: JobController }) {
   };
 
   const nothingSelected = !!request && request.image_refs.length === 0 && request.model_ids.length === 0 && !request.include_infra_images && !request.include_program_images && !request.include_db_dump;
-  const blocked = !request || !planData || plan.isError || nothingSelected || !planData.sufficient || (planData.missing_images.length > 0 && !pullMissing) || ctl.busy || start.isPending;
+  const blocked = !request || JSON.stringify(request) !== JSON.stringify(debounced) || plan.isPlaceholderData || !planData || plan.isError || nothingSelected ||
+    !planData.sufficient || planData.unbuilt_images.length > 0 ||
+    (planData.missing_images.length > 0 && !planData.pull_missing) || ctl.busy || start.isPending;
 
   const myJob = ctl.job && ctl.job.id === ctl.claimedJobId && ctl.job.job_type === 'bundle_export' ? ctl.job : null;
   const artifacts = myJob?.status === 'completed' ? ExportArtifactsSchema.safeParse(myJob.artifacts) : null;
@@ -219,7 +224,8 @@ export function ExportWizard({ ctl }: { ctl: JobController }) {
           <div className="text-[10px] uppercase tracking-wider font-bold text-white/50">{ROLE_LABEL.engine}</div>
           {images.isError && <ErrorAlert title="Could not list images">{errMsg(images.error)}</ErrorAlert>}
           {images.isLoading && <div className="text-xs text-white/50">Reading the Docker image cache…</div>}
-          {images.isSuccess && imagesByRole.engine.length === 0 && <EmptyState>No engine images known yet.</EmptyState>}
+          {dockerUnavailable && <InfoBox variant="warning">Docker is unavailable. Image transfers require a connected Docker daemon.</InfoBox>}
+          {images.isSuccess && !dockerUnavailable && imagesByRole.engine.length === 0 && <EmptyState>No engine images known yet.</EmptyState>}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-1.5">
             {imagesByRole.engine.map((img) => {
               const required = requiredByModels.has(img.ref);
@@ -230,7 +236,7 @@ export function ExportWizard({ ctl }: { ctl: JobController }) {
                   <span className="min-w-0 flex-1">
                     <span className="font-mono text-[12px] text-white/90 break-all">{img.ref}</span>
                     <span className="flex flex-wrap items-center gap-1.5 mt-1 text-[10px] text-white/50">
-                      <Badge variant={img.cached ? 'success' : 'warning'}>{img.cached ? 'cached' : 'will be pulled'}</Badge>
+                      <Badge variant={img.cached ? 'success' : 'warning'}>{img.cached ? 'cached' : 'not cached'}</Badge>
                       <span>{formatBytes(img.size_bytes)}</span>
                       {required && <Badge variant="info">required by selected model</Badge>}
                       <span title={img.sources.join(', ')} className="truncate">{img.sources[0]}{img.sources.length > 1 ? ` +${img.sources.length - 1}` : ''}</span>
@@ -242,11 +248,11 @@ export function ExportWizard({ ctl }: { ctl: JobController }) {
           </div>
           <div className="flex flex-wrap items-end gap-2 pt-1">
             <div className="flex-1 min-w-[260px]">
-              <FormField label="Other image tag" description="Any image the offline host should have, e.g. vllm/vllm-openai:v0.28.1. It is pulled if it is not cached.">
-                <Input value={extraInput} onChange={(e) => setExtraInput(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addExtra(); } }} placeholder="repository/name:tag" aria-label="Other image tag" />
+              <FormField label="Other image tag" description="Any image the offline host should have, e.g. vllm/vllm-openai:v0.28.1.">
+                <Input disabled={dockerUnavailable} value={extraInput} onChange={(e) => setExtraInput(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addExtra(); } }} placeholder="repository/name:tag" aria-label="Other image tag" />
               </FormField>
             </div>
-            <Button onClick={addExtra} disabled={!extraInput.trim()}>Add</Button>
+            <Button onClick={addExtra} disabled={dockerUnavailable || !extraInput.trim()}>Add</Button>
           </div>
           {extraRefs.length > 0 && (
             <div className="flex flex-wrap gap-1.5">
@@ -263,6 +269,7 @@ export function ExportWizard({ ctl }: { ctl: JobController }) {
         <section className="grid grid-cols-1 lg:grid-cols-2 gap-2">
           <div className="space-y-1.5">
             <Toggle
+              disabled={dockerUnavailable}
               checked={includeInfra}
               onChange={setIncludeInfra}
               label="Include infrastructure images"
@@ -272,6 +279,7 @@ export function ExportWizard({ ctl }: { ctl: JobController }) {
           </div>
           <div className="space-y-1.5">
             <Toggle
+              disabled={dockerUnavailable}
               checked={includeProgram}
               onChange={setIncludeProgram}
               label="Include Cortex program images"
@@ -298,9 +306,10 @@ export function ExportWizard({ ctl }: { ctl: JobController }) {
         <section className="grid grid-cols-1 lg:grid-cols-2 gap-2">
           <Toggle
             checked={pullMissing}
-            onChange={setPullMissing}
+            disabled={!pullAllowed}
+            onChange={setPullRequested}
             label="Pull missing images from the internet"
-            help={pullMissing ? 'Images that are not in the local Docker cache are downloaded first. Turn this off when this host is offline.' : 'Off: only cached images can be exported; a missing image stops the export before anything is written.'}
+            help={!pullAllowed ? 'This gateway requires locally cached images.' : pullMissing ? 'Images that are not in the local Docker cache are downloaded first. Turn this off when this host is offline.' : 'Off: only cached images can be exported; a missing image stops the export before anything is written.'}
           />
           <FormField label="Notes (optional)" description="Stored in the bundle for whoever imports it.">
             <TextArea value={notes} onChange={(e) => setNotes(e.target.value)} className="min-h-[60px]" placeholder="e.g. Weekly refresh for the lab cluster" />
@@ -347,7 +356,7 @@ export function ExportWizard({ ctl }: { ctl: JobController }) {
                       <td className="font-mono text-[12px] break-all">{i.ref}</td>
                       <td className="text-[11px] text-white/60">{i.role}</td>
                       <td className="text-[12px]">{formatBytes(i.size_bytes)}</td>
-                      <td><Badge variant={i.cached ? 'success' : pullMissing ? 'warning' : 'error'}>{i.cached ? 'cached' : pullMissing ? 'will be pulled' : 'missing'}</Badge></td>
+                      <td><Badge variant={i.cached ? 'success' : pullMissing ? 'warning' : 'error'}>{i.cached ? 'cached' : planData.pull_missing && planData.missing_images.includes(i.ref) ? 'will be pulled' : 'missing'}</Badge></td>
                     </tr>
                   ))}
                 </tbody>
@@ -389,7 +398,7 @@ function ImageSubList({ items }: { items: ImageOption[] }) {
       {items.map((i) => (
         <li key={i.ref} className="flex items-center gap-2 text-[11px]">
           <span className="font-mono text-white/80 break-all">{i.ref}</span>
-          <Badge variant={i.cached ? 'success' : 'warning'}>{i.cached ? 'cached' : 'will be pulled'}</Badge>
+          <Badge variant={i.cached ? 'success' : 'warning'}>{i.cached ? 'cached' : 'not cached'}</Badge>
           <span className="text-white/50">{formatBytes(i.size_bytes)}</span>
         </li>
       ))}

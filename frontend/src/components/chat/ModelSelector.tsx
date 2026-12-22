@@ -14,8 +14,8 @@ interface ModelSelectorProps {
   onChange: (modelName: string) => void;
   disabled?: boolean;
   locked?: boolean;
+  /** Undefined until the first successful load; the last known list after a failed refresh. */
   models?: RunningModel[];
-  isLoading?: boolean;
   error?: string | null;
 }
 
@@ -24,26 +24,27 @@ export function chatCapable(models: RunningModel[] | undefined): RunningModel[] 
   return (models ?? []).filter((m) => !(m.task ?? '').toLowerCase().startsWith('embed'));
 }
 
-export function ModelSelector({ value, onChange, disabled, locked, models, isLoading, error }: ModelSelectorProps) {
+export function ModelSelector({ value, onChange, disabled, locked, models, error }: ModelSelectorProps) {
   const id = useId();
   const options = chatCapable(models);
   const selected = options.find((m) => m.served_model_name === value);
   const hasOnlyEmbedding = (models?.length ?? 0) > 0 && options.length === 0;
 
-  if (isLoading && !models) {
+  if (!models && !error) {
     return (
-      <div className="flex items-center gap-2" aria-live="polite">
+      <div className="flex items-center gap-2" role="status">
         <div className="h-9 w-48 bg-white/5 rounded-lg animate-pulse" />
         <span className="text-xs text-white/50">Loading models…</span>
       </div>
     );
   }
-  if (error) {
+  // A failed refresh must not hide models that are already known (or the model this chat is bound to).
+  if (error && options.length === 0 && !value) {
     return <div className="flex items-center gap-2 px-3 py-2 bg-red-500/10 rounded-lg border border-red-500/20 text-xs text-red-300" role="alert">Could not load models: {error}</div>;
   }
   if (options.length === 0 && !value) {
     return (
-      <div className="flex items-center gap-2 px-3 py-2 bg-amber-500/10 rounded-lg border border-amber-500/20 text-xs text-amber-300">
+      <div className="flex items-center gap-2 px-3 py-2 bg-amber-500/10 rounded-lg border border-amber-500/20 text-xs text-amber-300" role="status">
         {hasOnlyEmbedding ? 'Only embedding models are running; start a chat model on the Models page.' : 'No running chat models. Start one on the Models page.'}
       </div>
     );
@@ -63,13 +64,14 @@ export function ModelSelector({ value, onChange, disabled, locked, models, isLoa
       <Select id={id} value={value} onChange={(e) => onChange(e.target.value)} disabled={disabled || locked} selectSize="sm" className={cn('min-w-[200px]', locked && 'opacity-60 cursor-not-allowed')}>
         <option value="">Select a model…</option>
         {options.map((m) => <option key={m.served_model_name} value={m.served_model_name}>{m.served_model_name}</option>)}
-        {value && !selected && <option value={value}>{value} (not running)</option>}
+        {value && !selected && <option value={value}>{value} ({models ? 'not running' : 'status unknown'})</option>}
       </Select>
       {selected && (
         <Badge className={cn('text-[9px]', selected.engine_type === 'llamacpp' ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/20' : 'bg-blue-500/10 text-blue-300 border-blue-500/20')}>
           {selected.engine_type === 'llamacpp' ? 'llama.cpp' : 'vLLM'}
         </Badge>
       )}
+      {error && <span className="text-xs text-amber-300" role="status">Could not refresh models: {error}</span>}
     </div>
   );
 }

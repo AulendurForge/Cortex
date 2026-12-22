@@ -2,6 +2,8 @@
 
 This document describes how to test offline model path validation and container startup.
 
+For chat, embedding, browser and recovery checks with standalone servers, see [Isolated validation](operations/isolated-validation.md#offline-chat-and-embedding-regression-tests).
+
 ## Overview
 
 The offline model startup flow has been enhanced with:

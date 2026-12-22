@@ -70,3 +70,21 @@ def test_user_update_org_unassign_is_explicit():
     with pytest.raises(ValidationError):
         UserUpdate(status="frozen")
     assert UserUpdate(role="user").role == "User"
+
+
+@pytest.mark.parametrize("granted", ["chat", "completions", "embeddings", "*", ""])
+@pytest.mark.parametrize("endpoint,required", [
+    ("/v1/chat/completions", "chat"),
+    ("/v1/completions", "completions"),
+    ("/v1/embeddings", "embeddings"),
+])
+def test_inference_scope_matches_exact_endpoint(granted, endpoint, required):
+    from fastapi import HTTPException
+    from src.routes.openai import _require_scope
+
+    if granted in {required, "*"}:
+        _require_scope({granted}, endpoint)
+    else:
+        with pytest.raises(HTTPException) as exc:
+            _require_scope({granted}, endpoint)
+        assert exc.value.status_code == 403

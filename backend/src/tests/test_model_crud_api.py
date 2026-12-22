@@ -48,11 +48,13 @@ def _gateway_up() -> bool:
         return False
 
 
-pytestmark = [pytest.mark.integration, pytest.mark.skipif(not _gateway_up(), reason=f"gateway not reachable at {BASE}")]
+pytestmark = pytest.mark.integration
 
 
 @pytest.fixture(scope="module")
 def client():
+    if not _gateway_up():
+        pytest.skip(f"gateway not reachable at {BASE}")
     # Pace integration traffic when testing a gateway with rate limiting enabled.
     delay = float(os.environ.get("CORTEX_TEST_REQUEST_DELAY", "0"))
     hooks = {"request": [lambda request: time.sleep(delay)]} if delay else {}

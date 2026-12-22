@@ -408,6 +408,8 @@ async def inspect_folder(base: str = Query(""), folder: str = Query("")):
 async def hf_config(repo_id: str = Query("")):
     if not repo_id:
         raise HTTPException(status_code=400, detail="repo_id_required")
+    if get_settings().OFFLINE_MODE:
+        raise HTTPException(status_code=409, detail="Hugging Face lookup is disabled in offline mode. Use a local model folder.")
     return await fetch_hf_config(repo_id)
 
 

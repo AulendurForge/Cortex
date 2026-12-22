@@ -122,11 +122,13 @@ export async function* streamChat(
   let buffer = '';
   let firstTokenSeen = false;
   let usageSent = false;
+  let sawFinishReason = false;
+  let sawDone = false;
   try {
     while (true) {
       const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
+      // A proxy may close just after the final event, without its trailing newline.
+      buffer += done ? decoder.decode() + '\n' : decoder.decode(value, { stream: true });
       const lines = buffer.split('\n');
       buffer = lines.pop() ?? '';
       for (const raw of lines) {
@@ -134,13 +136,15 @@ export async function* streamChat(
         if (!line || line.startsWith(':') || !line.startsWith('data:')) continue;
         const data = line.slice(5).trim();
         if (data === '[DONE]') {
-          yield { type: 'done' };
-          return;
+          sawDone = true;
+          break;
         }
-        let parsed: { choices?: Array<{ delta?: { content?: string } }>; usage?: ChatUsage; timings?: ChatTimings; error?: unknown };
-        try { parsed = JSON.parse(data); } catch { continue; }
+        let parsed: { choices?: Array<{ delta?: { content?: string }; finish_reason?: string | null }>; usage?: ChatUsage; timings?: ChatTimings; error?: unknown };
+        try { parsed = JSON.parse(data); } catch { throw new ChatError('Malformed response from the model. Retry the message.', 502); }
         if (parsed.error) throw parseErrorBody(parsed, 500, 'Engine error');
-        const content = parsed.choices?.[0]?.delta?.content;
+        const choice = parsed.choices?.[0];
+        if (choice?.finish_reason) sawFinishReason = true;
+        const content = choice?.delta?.content;
         if (content) {
           if (!firstTokenSeen) { firstTokenSeen = true; options.onFirstToken?.(); }
           yield { type: 'content', content };
@@ -150,10 +154,13 @@ export async function* streamChat(
           yield { type: 'usage', usage: parsed.usage, timings: parsed.timings };
         }
       }
+      if (done || sawDone) break;
     }
-    // stream ended without [DONE]
+    if (!sawDone && !sawFinishReason) throw new ChatError('The stream ended early. Retry the message.', 502);
+    if (!firstTokenSeen) throw new ChatError('The model returned no text. Check its chat template or token limit.', 502);
     yield { type: 'done' };
   } finally {
+    try { await reader.cancel(); } catch { /* already closed or aborted */ }
     reader.releaseLock();
   }
 }

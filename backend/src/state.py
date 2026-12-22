@@ -24,6 +24,7 @@ def register_model_endpoint(
     authoritative: bool | None = None,
     request_timeout_sec: int | None = None,
     stream_timeout_sec: int | None = None,
+    source: str | None = None,
 ) -> None:
     """Register a model endpoint in the runtime registry.
     
@@ -36,19 +37,25 @@ def register_model_endpoint(
         vllm_v1_enabled: Whether V1 engine is enabled (Gap #7)
         request_timeout_sec: Gateway read timeout for ordinary requests, not an engine parameter.
         stream_timeout_sec: Gateway read timeout for streams, not an engine parameter.
+        source: Explicit owner (managed, manual or discovered). Older callers have no owner.
     """
-    # IMPORTANT: this function is called from two different contexts:
-    # 1) Managed-model registration (authoritative): provides engine_type and request defaults.
-    # 2) Health poller discovery (best-effort): may only know url/task and should NOT wipe
-    #    existing richer metadata (engine_type, request_defaults_json).
+    # Preserve the old metadata merge behavior for callers without an explicit owner.
     existing = MODEL_REGISTRY.get(served_name) if served_name else None
-    if authoritative is None:
+    if source:
+        is_discovery = source == "discovered"
+    elif authoritative is None:
         is_discovery = (engine_type == "vllm" and request_defaults_json is None and vllm_v1_enabled is None
                         and request_timeout_sec is None and stream_timeout_sec is None)
     else:
         is_discovery = not authoritative
 
     if isinstance(existing, dict) and is_discovery:
+        if existing.get("source") in ("managed", "manual"):
+            return
+        if existing.get("source") == "discovered":
+            # Replacing a discovered route also replaces its task and engine.
+            MODEL_REGISTRY[served_name] = {**existing, "url": url, "task": task, "engine_type": engine_type}
+            return
         # Preserve richer fields; only refresh url and fill missing task.
         merged = dict(existing)
         if url:
@@ -68,13 +75,18 @@ def register_model_endpoint(
         "vllm_v1_enabled": vllm_v1_enabled,
         "request_timeout_sec": request_timeout_sec,
         "stream_timeout_sec": stream_timeout_sec,
+        "source": source,
     }
 
 def unregister_model_endpoint(served_name: str) -> None:
-    try:
-        MODEL_REGISTRY.pop(served_name, None)
-    except Exception:
-        pass
+    entry = MODEL_REGISTRY.pop(served_name, None)
+    if entry and entry.get("source") == "managed":
+        url = entry["url"]
+        if not any(other.get("url") == url for other in MODEL_REGISTRY.values()):
+            # A subsequent launch can reuse a previous engine's published port.
+            HEALTH_STATE.pop(url, None)
+            HEALTH_META.pop(url, None)
+            CB_STATE.pop(url, None)
 
 def get_model_registry() -> Dict[str, Dict[str, Any]]:
     return MODEL_REGISTRY.copy()
@@ -100,6 +112,7 @@ def set_model_registry(entries: Dict[str, Dict[str, Any]]) -> None:
                     "vllm_v1_enabled": vllm_v1_enabled,
                     "request_timeout_sec": request_timeout_sec,
                     "stream_timeout_sec": stream_timeout_sec,
+                    "source": v.get("source"),
                 }
     except Exception:
         # Best-effort load; ignore malformed entries
@@ -115,7 +128,7 @@ def snapshot_states() -> dict[str, Any]:
     return {
         "circuit_breakers": CB_STATE.copy(),
         "health": HEALTH_STATE.copy(),
-        "meta": HEALTH_META.copy(),
+        "meta": {url: dict(meta) for url, meta in HEALTH_META.items()},
         "registry": MODEL_REGISTRY.copy(),
         "lb_index": LB_INDEX.copy(),
         "now": time.time(),

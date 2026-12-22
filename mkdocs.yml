@@ -60,6 +60,7 @@ nav:
       - NVIDIA Driver Updates: operations/UPDATE_NVIDIA_DRIVERS.md
       - Upgrade Notes: operations/upgrade-notes.md
       - Testing Offline Models: TESTING_OFFLINE_MODELS.md
+      - Isolated Validation: operations/isolated-validation.md
   - Models:
       - Model Management: models/model-management.md
       - HuggingFace Model Download: models/huggingface-model-download.md
