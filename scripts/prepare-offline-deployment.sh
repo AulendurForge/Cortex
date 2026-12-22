@@ -2,21 +2,22 @@
 # Build the Cortex *program bundle* on an internet-connected machine.
 #
 # Output is a transfer bundle in the same layout the Deployment page writes (bundle.json,
-# images.json, images/*.tar, checksums.sha256), so the air-gapped host can import it either
+# images.json, images/*.tar or *.tar.zst, checksums.sha256), so the air-gapped host can import it either
 # with `make load-offline BUNDLE=<dir>` or from the UI (Transfer -> Import).
 #
 # Contents:
 #   - every pinned image from versions.env (engines, postgres, redis, prometheus, exporters)
-#   - cortex-gateway:<ver> and cortex-frontend:<ver>        (built here with `make build ENV=prod`)
+#   - cortex-gateway:<ver> and cortex-frontend:<ver>        (production Dockerfiles)
 #   - cortex-gateway-deps:<ver> and cortex-frontend-deps:<ver> (built here with `make build-deps`) so
 #     the program can be REBUILT offline from modified source: `make build-offline`
-#   - backend/wheels (pip wheelhouse) unless SKIP_WHEELS=1, for `docker build --build-arg PIP_FIND_LINKS`
+#   - wheels/ (pip wheelhouse) unless SKIP_WHEELS=1, for `docker build --build-arg PIP_FIND_LINKS`
 #   - versions.env and a README
 #
 # Usage:  make prepare-offline   (or: bash scripts/prepare-offline-deployment.sh)
 #   OUTPUT_DIR=...          bundle directory (default ./cortex-offline-bundle)
 #   EXTRA_IMAGES="a:1 b:2"  additional images (e.g. the engine image a model needs)
-#   SKIP_BUILD=1            fail instead of building missing Cortex images
+#   SKIP_BUILD=1            reuse prebuilt Cortex images and fail if missing
+#   BUNDLE_COMPRESSION=zstd compress image archives during export
 #   SKIP_WHEELS=1           do not download the Python wheelhouse
 #   YES=1                   no confirmation prompt
 set -euo pipefail
@@ -72,20 +73,33 @@ if [ -e "$OUTPUT_DIR/bundle.json" ]; then
     echo -e "${RED}$OUTPUT_DIR already contains a bundle; remove it or set OUTPUT_DIR${NC}"; exit 1
 fi
 
-# Cortex images are never pulled: build them here if missing
-need_build=0; need_deps=0
-for img in "$REDIS_IMAGE" "$PROMETHEUS_IMAGE"; do
-    if [[ "$img" == redis:cortex-* || "$img" == prom/prometheus:cortex-* ]]; then
-        docker image inspect "$img" >/dev/null 2>&1 || need_build=1
+case "${BUNDLE_COMPRESSION:-none}" in
+    none) suffix= ;;
+    zstd) command -v zstd >/dev/null || { echo "zstd required for compression"; exit 1; }; suffix=.zst ;;
+    *) echo "BUNDLE_COMPRESSION must be none or zstd"; exit 1 ;;
+esac
+save_image() {
+    if [ -n "$suffix" ]; then
+        run_with_timeout "$SAVE_TIMEOUT_SEC" docker save "$1" | zstd -q -T2 -1 -o "$2" -f
+    else
+        run_with_timeout "$SAVE_TIMEOUT_SEC" docker save -o "$2" "$1"
+    fi
+}
+
+# Matching tags alone cannot tell whether source and dependencies are current.
+# BuildKit reuses unchanged layers. Only reuse tags verbatim on explicit opt-in.
+if [ "${SKIP_BUILD:-0}" != "1" ]; then
+    # A packaging host need not have deployment credentials or a .env file.
+    make --no-print-directory build-infra build-deps
+    docker build --build-arg PYTHON_IMAGE="$PYTHON_IMAGE" -t "cortex-gateway:$CORTEX_VERSION" backend
+    docker build --build-arg NODE_IMAGE="$NODE_IMAGE" --target prod -t "cortex-frontend:$CORTEX_VERSION" frontend
+fi
+for entry in "${IMAGES[@]}"; do
+    IFS='|' read -r img _ <<< "$entry"
+    if [[ "$img" == cortex-* || "$img" == redis:cortex-* || "$img" == prom/prometheus:cortex-* ]]; then
+        docker image inspect "$img" >/dev/null || { echo "Missing local build: $img"; exit 1; }
     fi
 done
-for img in "cortex-gateway:${CORTEX_VERSION}" "cortex-frontend:${CORTEX_VERSION}"; do docker image inspect "$img" >/dev/null 2>&1 || need_build=1; done
-for img in "cortex-gateway-deps:${CORTEX_VERSION}" "cortex-frontend-deps:${CORTEX_VERSION}"; do docker image inspect "$img" >/dev/null 2>&1 || need_deps=1; done
-if [ "$need_build$need_deps" != "00" ] && [ "${SKIP_BUILD:-0}" = "1" ]; then
-    echo -e "${RED}Cortex images are missing and SKIP_BUILD=1 (run make build ENV=prod && make build-deps)${NC}"; exit 1
-fi
-[ "$need_build" = "1" ] && { echo -e "${BLUE}Building Cortex images (make build ENV=prod)...${NC}"; make --no-print-directory build ENV=prod; }
-[ "$need_deps" = "1" ] && { echo -e "${BLUE}Building dependency images (make build-deps)...${NC}"; make --no-print-directory build-deps; }
 
 mkdir -p "$OUTPUT_DIR/images"
 : > "$OUTPUT_DIR/checksums.sha256"
@@ -94,7 +108,7 @@ FAILED_OPTIONAL=()
 
 for entry in "${IMAGES[@]}"; do
     IFS='|' read -r img role crit purpose <<< "$entry"
-    out="$(file_for "$img").tar"
+    out="$(file_for "$img").tar$suffix"
     echo -e "${BLUE}${img}${NC}"
     if [[ "$img" == cortex-* || "$img" == redis:cortex-* || "$img" == prom/prometheus:cortex-* ]]; then
         echo "  local build (not pulled)"
@@ -105,7 +119,7 @@ for entry in "${IMAGES[@]}"; do
         else echo -e "${RED}✗ pull failed${NC}"; exit 1; fi
     fi
     echo -n "  saving images/$out... "
-    if retry "$DOCKER_RETRY_COUNT" run_with_timeout "$SAVE_TIMEOUT_SEC" docker save -o "$OUTPUT_DIR/images/$out" "$img"; then
+    if retry "$DOCKER_RETRY_COUNT" save_image "$img" "$OUTPUT_DIR/images/$out"; then
         echo -e "${GREEN}✓${NC} ($(du -h "$OUTPUT_DIR/images/$out" | cut -f1))"
     else echo -e "${RED}✗ save failed${NC}"; exit 1; fi
     sha=$(sha256sum "$OUTPUT_DIR/images/$out" | awk '{print $1}')
@@ -119,13 +133,16 @@ done
 
 # Python wheelhouse (lets `docker build --build-arg PIP_FIND_LINKS=/wheels backend` work offline too)
 if [ "${SKIP_WHEELS:-0}" != "1" ]; then
-    echo -e "${BLUE}Downloading Python wheels (backend/wheels + bundle/wheels)...${NC}"
-    mkdir -p backend/wheels
-    if docker run --rm -v "$ROOT/backend:/src" "$PYTHON_IMAGE" sh -c "pip download -q -r /src/requirements.txt -d /src/wheels"; then
-        mkdir -p "$OUTPUT_DIR/wheels"; cp backend/wheels/* "$OUTPUT_DIR/wheels/"; cp backend/requirements.txt "$OUTPUT_DIR/wheels/"
+    echo -e "${BLUE}Downloading Python wheels (bundle/wheels)...${NC}"
+    mkdir -p "$OUTPUT_DIR/wheels"
+    if docker run --rm -v "$ROOT/backend/requirements.txt:/requirements.txt:ro" \
+        -v "$(cd "$OUTPUT_DIR/wheels" && pwd):/wheels" "$PYTHON_IMAGE" \
+        pip download --no-cache-dir -q -r /requirements.txt -d /wheels; then
+        cp backend/requirements.txt "$OUTPUT_DIR/wheels/"
         echo -e "  ${GREEN}✓${NC} $(ls -1 "$OUTPUT_DIR/wheels" | wc -l) files"
     else
-        echo -e "  ${YELLOW}⚠ wheel download failed (offline rebuilds still work via the deps images)${NC}"
+        echo -e "  ${RED}Wheel download failed. Use SKIP_WHEELS=1 for a dependency-image-only bundle.${NC}"
+        exit 1
     fi
 fi
 
@@ -152,7 +169,8 @@ bundle = {
 with open(os.path.join(out, "bundle.json"), "w", encoding="utf-8") as fh:
     json.dump(bundle, fh, indent=2)
 PY
-( cd "$OUTPUT_DIR" && sha256sum images.json >> checksums.sha256 )
+( cd "$OUTPUT_DIR" && sha256sum bundle.json images.json versions.env >> checksums.sha256
+  if [ -d wheels ]; then sha256sum wheels/* >> checksums.sha256; fi )
 
 cat > "$OUTPUT_DIR/README.txt" <<EOR
 Cortex program bundle (Cortex ${CORTEX_VERSION})
@@ -174,6 +192,6 @@ Full guide: docs/operations/offline-deployment.md
 EOR
 
 echo ""
-echo -e "${GREEN}✓ Bundle complete:${NC} $OUTPUT_DIR ($(du -sh "$OUTPUT_DIR" | cut -f1), $(ls -1 "$OUTPUT_DIR"/images/*.tar | wc -l) images)"
+echo -e "${GREEN}✓ Bundle complete:${NC} $OUTPUT_DIR ($(du -sh "$OUTPUT_DIR" | cut -f1), $(wc -l < "$ENTRIES_FILE") images)"
 [ "${#FAILED_OPTIONAL[@]}" -gt 0 ] && echo -e "${YELLOW}Optional images not included:${NC} ${FAILED_OPTIONAL[*]}"
 echo "Copy the directory to the offline host, then: make load-offline BUNDLE=<path>"

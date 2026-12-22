@@ -181,24 +181,47 @@ Diagnosis:
    curl http://localhost:8084/admin/models/1/logs?diagnose=true
    ```
 
-## Integration with CI/CD
+## Managed GPU lifecycle tests
 
-The test script returns exit codes:
-- `0` - All tests passed
-- `1` - One or more tests failed
+CI runs the unit tests, offline packaging checks and isolated gateway workflows.
+The five GPU lifecycle checks require a dedicated test installation with Docker
+control. Use a disposable database, cached engine images, GPU 0 and the following
+files under the configured models directory.
 
-This allows integration with CI/CD pipelines:
+| Engine | Task | Relative path |
+| --- | --- | --- |
+| llama.cpp | Chat | `qwen2.5-0.5b-instruct/qwen2.5-0.5b-instruct-q4_k_m.gguf` |
+| llama.cpp | Embeddings | `nomic-embed-text-v1.5-gguf/nomic-embed-text-v1.5.Q8_0.gguf` |
+| vLLM | Chat | `qwen2.5-0.5b-instruct-safetensors/` |
+| vLLM | Embeddings | `bge-small-en-v1.5/` |
 
-The repository CI (`.github/workflows/ci.yml`) runs only unit tests (`pytest -m "not live and not
-integration"`); these model tests need a GPU host with model files and are run manually, e.g.
-from a self-hosted runner:
+Run `make test-live-matrix` with the test administrator configured in the
+disposable deployment. It fails on a missing fixture or unreachable gateway.
+It checks the standalone llama.cpp chat lifecycle and four configurations
+through model creation, configuration changes, dry run, startup, inference,
+restart, stop and deletion. Each model runs separately. For one GGUF only,
+use `make test-live GGUF=<relative-path>`.
 
-```yaml
-- name: Test offline models (self-hosted GPU runner)
-  run: python3 scripts/test_offline_models.py 1 2 3
+## Local load testing
+
+Use an isolated HTTP origin, a disposable API key and the served name of a
+running model. Set `CORTEX_API_KEY` in the environment before running the
+workload. Set `CORTEX_GATEWAY_URL` if the gateway uses a different loopback port.
+
+```bash
+./run_stress_test.sh --task chat --model my-chat --requests 40 --concurrency 4
+./run_stress_test.sh --task stream --model my-chat --requests 40 --concurrency 4
+./run_stress_test.sh --task embed --model my-embedding --requests 80 --concurrency 4
+./run_stress_test.sh --task stream --model my-chat --requests 24 --concurrency 12 --allow-throttling
 ```
 
-`make test-live GGUF=<file>` runs the equivalent llama.cpp end-to-end test inside the gateway container.
+Each run prints JSON with status counts, successful requests per second,
+latency percentiles and time to first text for streams. Embedding requests
+contain two inputs each. The command fails on malformed results, incomplete
+streams and HTTP errors. Only use `--allow-throttling` for a deliberate burst.
+It accepts HTTP 429 responses if at least one request also succeeds.
+Repeat a small workload afterwards to check recovery. Revoke the test key
+when finished.
 
 ## Next Steps
 

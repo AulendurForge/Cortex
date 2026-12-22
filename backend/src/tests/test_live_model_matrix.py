@@ -11,7 +11,7 @@ start → readiness → inference through the gateway with a real API key →
 built-in test endpoint → apply (restart) → stop → delete.
 
 Skipped per case when the files are missing under CORTEX_MODELS_DIR. Runs inside the
-gateway container: `make test-live` or
+gateway container: `make test-live-matrix` or
     docker exec cortex-gateway-1 python -m pytest src/tests/test_live_model_matrix.py -v -s
 """
 from __future__ import annotations
@@ -64,6 +64,12 @@ CASES = {
 }
 
 
+def _unavailable(reason):
+    if os.getenv("CORTEX_REQUIRE_LIVE") == "1":
+        pytest.fail(reason)
+    pytest.skip(reason)
+
+
 def _gateway_up() -> bool:
     try:
         return httpx.get(f"{BASE}/health", timeout=3.0).status_code == 200
@@ -74,7 +80,7 @@ def _gateway_up() -> bool:
 @pytest.fixture(scope="module")
 def client():
     if not _gateway_up():
-        pytest.skip(f"gateway not reachable at {BASE}")
+        _unavailable(f"gateway not reachable at {BASE}")
     c = httpx.Client(base_url=BASE, timeout=60.0)
     r = c.post("/auth/login", json={"username": os.environ.get("CORTEX_TEST_ADMIN_USER", "admin"),
                                      "password": os.environ.get("CORTEX_TEST_ADMIN_PASS", "admin")})
@@ -118,7 +124,7 @@ def _wait_ready(client, model_id, timeout):
 def test_model_lifecycle(client, api_key, case):
     spec = CASES[case]
     if not os.path.exists(os.path.join(MODELS_DIR, spec["local_path"])):
-        pytest.skip(f"{spec['local_path']} not present under {MODELS_DIR}")
+        _unavailable(f"{spec['local_path']} not present under {MODELS_DIR}")
     tag = uuid.uuid4().hex[:6]
     served = f"live-{case}-{tag}"
     payload = {"mode": "offline", "engine_type": spec["engine_type"], "task": spec["task"], "local_path": spec["local_path"],
@@ -188,7 +194,11 @@ def test_model_lifecycle(client, api_key, case):
                                timeout=120.0) as sr:
                 assert sr.status_code == 200
                 chunks = [ln for ln in sr.iter_lines() if ln.startswith("data:")]
-            assert chunks, "no SSE chunks"
+            assert chunks and chunks[-1].split(":", 1)[1].strip() == "[DONE]", "incomplete SSE stream"
+            events = [json.loads(line.split(":", 1)[1]) for line in chunks[:-1]]
+            assert not any(event.get("error") for event in events)
+            assert any(choice.get("delta", {}).get("content") for event in events
+                       for choice in event.get("choices", [])), "no streamed text"
 
         # Built-in test endpoint
         r = client.post(f"/admin/models/{model_id}/test", timeout=120.0)

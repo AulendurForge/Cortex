@@ -1,6 +1,7 @@
 """Authentication: API keys for /v1, signed session cookies for the admin UI."""
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -168,7 +169,8 @@ async def require_api_key(request: Request, authorization: str = Header(None), s
         if row.expires_at and _as_utc(row.expires_at) < datetime.now(timezone.utc):
             KEY_AUTH_BLOCKED.labels(reason="expired").inc()
             raise HTTPException(status_code=401, detail="API key expired")
-        if not verify_key(key, row.hash):
+        # bcrypt is CPU-bound. Keep the event loop responsive to health probes and streams.
+        if not await asyncio.to_thread(verify_key, key, row.hash):
             KEY_AUTH_BLOCKED.labels(reason="hash_mismatch").inc()
             raise HTTPException(status_code=401, detail="Invalid API key")
         client_ip = get_client_ip(request)

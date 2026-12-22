@@ -142,6 +142,8 @@ jobs:
           export POSTGRES_PASSWORD="$(openssl rand -hex 32)"
           docker compose -f docker.compose.dev.yaml config -q
           docker compose -f docker.compose.prod.yaml config -q
+      - name: Test offline bundle commands
+        run: python3 -m unittest discover -s scripts/tests -v
       - name: Shell scripts parse
         run: for f in scripts/*.sh backend/entrypoint.sh; do bash -n "$f"; done
 

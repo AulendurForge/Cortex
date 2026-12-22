@@ -40,7 +40,8 @@ async def test_stream_slot_lifetime(monkeypatch, failure):
             return httpx.Response(422, json={"error": "bad input"})
         return httpx.Response(200, stream=stream)
 
-    acquire, release = AsyncMock(return_value=True), AsyncMock()
+    slot = object()
+    acquire, release = AsyncMock(return_value=slot), AsyncMock()
     monkeypatch.setattr(openai, "acquire_stream_slot", acquire)
     monkeypatch.setattr(openai, "release_stream_slot", release)
     monkeypatch.setattr(openai, "record_usage", AsyncMock())
@@ -80,4 +81,4 @@ async def test_stream_slot_lifetime(monkeypatch, failure):
                 await delivery
             assert stream.closed == 1
     acquire.assert_awaited_once_with("local")
-    release.assert_awaited_once_with("local")
+    release.assert_awaited_once_with(slot)

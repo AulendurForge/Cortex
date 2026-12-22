@@ -68,3 +68,32 @@ async def test_missing_docker_is_distinct_from_empty_cache(settings, monkeypatch
     assert await bundles.list_images() == {"docker_available": False, "pull_allowed": False, "images": []}
     with pytest.raises(bundles.BundleError, match="Docker is unavailable"):
         await bundles.plan_export(bundles.ExportRequest(destination=settings.CORTEX_EXPORT_DIR, image_refs=["example:1"]))
+
+
+def test_memory_budget_applies_only_to_tmpfs(tmp_path):
+    import os
+    dev = tmp_path.stat().st_dev
+    identity = f"{os.major(dev)}:{os.minor(dev)}"
+    mounts = tmp_path / "mountinfo"
+    (tmp_path / "memory.current").write_text("130")
+    (tmp_path / "memory.max").write_text("400")
+
+    def headroom():
+        return bundles._tmpfs_headroom(str(tmp_path), mountinfo=mounts, cgroup=tmp_path)
+
+    mounts.write_text(f"20 1 {identity} /transfer /exports rw - ext4 drive rw\n")
+    assert headroom() is None
+    mounts.write_text(f"20 1 {identity} /transfer /exports rw - tmpfs tmpfs rw\n")
+    assert headroom() == 270
+    (tmp_path / "memory.max").write_text("max")
+    assert headroom() is None
+
+
+async def test_oversize_memory_export_rejected_before_writing(settings, monkeypatch):
+    monkeypatch.setattr(bundles, "_tmpfs_headroom", lambda _: 100)
+    monkeypatch.setattr(bundles, "image_info", lambda _: {"size_bytes": 128})
+    request = bundles.ExportRequest(destination=settings.CORTEX_EXPORT_DIR, image_refs=["fixture:1"])
+    plan = await bundles.plan_export(request)
+    assert not plan["sufficient"] and plan["free_bytes"] == 100
+    with pytest.raises(bundles.BundleError, match="disk-backed"):
+        await bundles.start_export(request)

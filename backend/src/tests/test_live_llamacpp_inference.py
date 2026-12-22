@@ -33,14 +33,16 @@ def _gateway_up() -> bool:
         return False
 
 
-pytestmark = [pytest.mark.live, pytest.mark.skipif(
-    not GGUF or not os.path.isfile(os.path.join(MODELS_DIR, GGUF)) or not _gateway_up(),
-    reason="set CORTEX_LIVE_GGUF to a GGUF under CORTEX_MODELS_DIR and run against a live gateway",
-)]
+pytestmark = pytest.mark.live
 
 
 @pytest.fixture(scope="module")
 def client():
+    if not GGUF or not os.path.isfile(os.path.join(MODELS_DIR, GGUF)) or not _gateway_up():
+        reason = "set CORTEX_LIVE_GGUF to a GGUF under CORTEX_MODELS_DIR and run against a live gateway"
+        if os.getenv("CORTEX_REQUIRE_LIVE") == "1":
+            pytest.fail(reason)
+        pytest.skip(reason)
     c = httpx.Client(base_url=BASE, timeout=60.0)
     r = c.post("/auth/login", json={"username": os.environ.get("CORTEX_TEST_ADMIN_USER", "admin"),
                                      "password": os.environ.get("CORTEX_TEST_ADMIN_PASS", "admin")})

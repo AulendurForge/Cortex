@@ -1,5 +1,8 @@
 import time
-import math
+import asyncio
+from contextlib import suppress
+from dataclasses import dataclass
+from uuid import uuid4
 from fastapi import Request
 from fastapi.responses import JSONResponse
 from ..config import get_settings
@@ -65,35 +68,73 @@ async def check_rate_limit(request: Request):
     return None
 
 
-async def acquire_stream_slot(identifier: str, ttl_sec: int = 300) -> bool:
-    settings = get_settings()
-    redis = _get_redis()
-    if not settings.CONCURRENCY_LIMIT_ENABLED or redis is None:
-        return True
-    key = f"rl:conc:{identifier}"
-    try:
-        # increment and set TTL on first acquisition
-        current = await redis.incr(key)
-        if current == 1:
-            await redis.expire(key, ttl_sec)
-        if current > settings.MAX_CONCURRENT_STREAMS_PER_ID:
-            # revert increment if over limit
-            await redis.decr(key)
-            return False
-        return True
-    except Exception:
-        return True
+# Each stream has its own expiring member. A delayed close must never
+# decrement a newer request's slot after the original lease has expired.
+_CLAIM = """
+local stamp = redis.call('TIME')
+local now = stamp[1] * 1000 + math.floor(stamp[2] / 1000)
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
+if redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[1]) then return 0 end
+redis.call('ZADD', KEYS[1], now + ARGV[2], ARGV[3])
+redis.call('PEXPIRE', KEYS[1], ARGV[2])
+return 1
+"""
+_RENEW = """
+if not redis.call('ZSCORE', KEYS[1], ARGV[2]) then return 0 end
+local stamp = redis.call('TIME')
+local now = stamp[1] * 1000 + math.floor(stamp[2] / 1000)
+redis.call('ZADD', KEYS[1], now + ARGV[1], ARGV[2])
+redis.call('PEXPIRE', KEYS[1], ARGV[1])
+return 1
+"""
 
 
-async def release_stream_slot(identifier: str):
+@dataclass
+class StreamSlot:
+    key: str
+    member: str
+    heartbeat: asyncio.Task | None = None
+
+
+async def _renew(redis, slot: StreamSlot, ttl_ms: int):
+    while True:
+        await asyncio.sleep(ttl_ms / 3000)
+        try:
+            if not await redis.eval(_RENEW, 1, slot.key, ttl_ms, slot.member):
+                return
+        except Exception:
+            # Preserve the gateway's fail-open behavior during a Redis outage.
+            continue
+
+
+async def acquire_stream_slot(identifier: str, ttl_sec: int = 300) -> StreamSlot | None:
+    """Return None only for a rejected request. Untracked requests have no heartbeat."""
     settings = get_settings()
     redis = _get_redis()
+    slot = StreamSlot(f"rl:streams:{identifier}", uuid4().hex)
     if not settings.CONCURRENCY_LIMIT_ENABLED or redis is None:
-        return
+        return slot
+    ttl_ms = int(ttl_sec * 1000)
     try:
-        await redis.decr(f"rl:conc:{identifier}")
+        if not await redis.eval(_CLAIM, 1, slot.key, settings.MAX_CONCURRENT_STREAMS_PER_ID, ttl_ms, slot.member):
+            return None
     except Exception:
+        return slot
+    slot.heartbeat = asyncio.create_task(_renew(redis, slot, ttl_ms))
+    return slot
+
+
+async def release_stream_slot(slot: StreamSlot):
+    if slot.heartbeat is None:
         return
+    slot.heartbeat.cancel()
+    with suppress(asyncio.CancelledError):
+        await slot.heartbeat
+    redis = _get_redis()
+    if redis is not None:
+        with suppress(Exception):
+            await redis.zrem(slot.key, slot.member)
+
 
 # Prometheus counters
 RL_BLOCKED = Counter("gateway_ratelimit_blocked_total", "Requests blocked by rate limiter", ["type"]) 

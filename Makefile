@@ -90,9 +90,12 @@ help: ## Show this help message
 # `make build PULL=1` refreshes mutable base images. The first Prometheus build needs network access.
 BUILD_ARGS = $(if $(PULL),--pull,)
 
-build: ## Build gateway, frontend, Redis and Prometheus (PULL=1 to refresh base images)
+build: build-infra ## Build gateway, frontend, Redis and Prometheus (PULL=1 to refresh base images)
 	@echo "$(COLOR_BOLD)Building Cortex images (version $(CORTEX_VERSION))...$(COLOR_RESET)"
 	$(DOCKER_COMPOSE) build $(BUILD_ARGS) gateway frontend
+
+.PHONY: build-infra
+build-infra:
 ifeq ($(REDIS_IMAGE),redis:cortex-7.4.12-alpine)
 	docker build $(BUILD_ARGS) -f infra/Dockerfile.redis -t $(REDIS_IMAGE) infra
 endif
@@ -295,6 +298,12 @@ test-frontend: ## Frontend vitest + typecheck inside the running frontend contai
 	@docker exec $(FRONTEND_CONTAINER) npx vitest run
 	@docker exec $(FRONTEND_CONTAINER) npm run typecheck
 	@docker exec $(FRONTEND_CONTAINER) npm run lint
+
+.PHONY: test-live-matrix
+test-live-matrix: ## Require all five managed offline GPU lifecycle tests on a disposable stack
+	@docker exec $(TEST_ADMIN_ENV) -e CORTEX_REQUIRE_LIVE=1 \
+		-e CORTEX_LIVE_GGUF=qwen2.5-0.5b-instruct/qwen2.5-0.5b-instruct-q4_k_m.gguf \
+		$(GATEWAY_CONTAINER) python -m pytest -q -rs src/tests/test_live_llamacpp_inference.py src/tests/test_live_model_matrix.py
 
 test-live: ## Live llama.cpp inference test: make test-live GGUF=<path relative to models dir>
 ifndef GGUF

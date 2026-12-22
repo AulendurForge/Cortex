@@ -25,6 +25,7 @@ import json
 import logging
 import os
 import platform
+from pathlib import Path
 import shutil
 import socket
 import time
@@ -95,6 +96,27 @@ def safe_transfer_path(path: str) -> str:
         f"{path} is not inside a transfer location ({', '.join(transfer_roots())}). "
         "Mount the drive under /media or /mnt on the host, or export to the exports directory."
     )
+
+
+def _tmpfs_headroom(path: str, *, mountinfo=Path("/proc/self/mountinfo"),
+                    cgroup=Path("/sys/fs/cgroup")) -> int | None:
+    """A write to tmpfs is charged to the writer's memory cgroup, even for a bind mount."""
+    try:
+        limit = (cgroup / "memory.max").read_text().strip()
+        if limit == "max":
+            return None
+        dev = os.stat(path).st_dev
+        device = f"{os.major(dev)}:{os.minor(dev)}"
+        with mountinfo.open() as mounts:
+            for line in mounts:
+                fields = line.split()
+                if len(fields) > 2 and fields[2] == device and " - tmpfs " in line:
+                    used = int((cgroup / "memory.current").read_text())
+                    return max(0, int(limit) - used)
+    except (OSError, ValueError, AttributeError):
+        # Non-Linux platforms and systems without a visible cgroup v2 limit.
+        return None
+    return None
 
 
 def _disk_free(path: str) -> int:
@@ -469,12 +491,18 @@ async def plan_export(req: ExportRequest) -> dict[str, Any]:
     missing = [i["ref"] for i in image_plan if not i["cached"] and not _local_build(i["ref"])]
     unbuilt = [i["ref"] for i in image_plan if not i["cached"] and _local_build(i["ref"])]
     free = _disk_free(dest) if os.path.isdir(dest) else 0
+    memory = _tmpfs_headroom(dest)
+    memory_warning = []
+    if memory is not None:
+        free = min(free, memory)
+        if memory <= total * 1.1:
+            memory_warning.append("This destination uses gateway memory. Choose a disk-backed transfer location.")
     return {
         "destination": dest, "destination_host": host_path_hint(dest), "bundle_name": req.name or _default_bundle_name(),
         "images": image_plan, "models": model_plan, "db_dump": req.include_db_dump,
         "estimated_bytes": total, "free_bytes": free, "sufficient": free > total * 1.1,
         "missing_images": missing, "unbuilt_images": unbuilt, "pull_missing": pull,
-        "warnings": ([f"{len(missing)} image(s) not cached locally; they will be pulled first (needs internet)" if pull else
+        "warnings": memory_warning + ([f"{len(missing)} image(s) not cached locally; they will be pulled first (needs internet)" if pull else
                       f"{len(missing)} image(s) not cached locally and pulling is disabled"] if missing else [])
                     + [f"Cortex image {r} is not built on this host (make build ENV=prod / make build-deps)" for r in unbuilt]
                     + [f"model {mp['served_model_name']} has no local files (online/HF model); only its configuration is exported" for mp in model_plan if not mp["files_present"]],
@@ -492,7 +520,8 @@ async def start_export(req: ExportRequest) -> dict[str, Any]:
         raise BundleError(f"{host_path_hint(dest)} is not writable by the gateway (uid {os.getuid()}); "
                           "mount the drive read-write or chown it")
     if not plan["sufficient"]:
-        raise BundleError(f"not enough free space at {host_path_hint(dest)}: need ~{plan['estimated_bytes']} bytes, have {plan['free_bytes']}")
+        raise BundleError(f"not enough free space at {host_path_hint(dest)}: need ~{plan['estimated_bytes']} "
+                          f"bytes, have {plan['free_bytes']}. " + " ".join(plan["warnings"]))
     if plan["missing_images"] and not plan["pull_missing"]:
         raise BundleError(f"images not cached locally: {plan['missing_images']}")
     if plan["unbuilt_images"]:

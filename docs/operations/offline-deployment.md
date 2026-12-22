@@ -65,7 +65,12 @@ This pulls every pinned image from `versions.env`, builds `cortex-gateway:<ver>`
 `cortex-frontend:<ver>` and their dependency images `cortex-gateway-deps:<ver>` /
 `cortex-frontend-deps:<ver>`, saves them all, downloads the Python wheelhouse, and writes the
 bundle. Options: `OUTPUT_DIR=/media/usb/cortex/program`, `EXTRA_IMAGES="vllm/vllm-openai:v0.28.1"`,
-`SKIP_WHEELS=1`, `YES=1`.
+`SKIP_WHEELS=1`, `YES=1`. Application and dependency images are rebuilt
+from the checkout by default. Use `SKIP_BUILD=1` only when the exact images
+have already been built. With zstd installed on the packaging machine,
+`BUNDLE_COMPRESSION=zstd make prepare-offline` produces compressed Docker
+archives. Allow space on the destination for the unpacked images and Docker's
+temporary files.
 
 Copy the **repository** (same version) and the bundle to the offline host.
 
@@ -95,6 +100,11 @@ echo "OFFLINE_MODE=true" >> .env
 make verify-offline                                                 # every pinned image present?
 make prod-check && make up ENV=prod                                 # or `make up` for the dev stack
 ```
+
+The CLI checks archive entries and verifies the loaded image IDs before
+copying model files. It preserves existing model files. When importing a
+model bundle from the command line, set `CORTEX_MODELS_DIR` to override
+the destination in the deployment configuration.
 
 Afterwards, with Cortex running, use the UI: **Transfer → Import** → pick the bundle → *Scan* →
 review (which images are already loaded, which model files are already on the host, name

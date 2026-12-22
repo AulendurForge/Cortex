@@ -505,12 +505,12 @@ async def forward_json(request: Request, base_url: str, path: str, internal_key:
             raise HTTPException(status_code=503, detail="HTTP client not ready")
         # Acquire concurrency slot (per-identifier)
         identifier = request.headers.get("authorization", "")[7:15] or (request.client.host if request.client else "unknown")
-        ok = await acquire_stream_slot(identifier)
-        if not ok:
+        slot = await acquire_stream_slot(identifier)
+        if slot is None:
             STREAM_BLOCKED.labels(identifier=identifier).inc()
             raise HTTPException(status_code=429, detail="too_many_concurrent_streams")
         resources = AsyncExitStack()
-        resources.push_async_callback(release_stream_slot, identifier)
+        resources.push_async_callback(release_stream_slot, slot)
         try:
             # Ask the engine for the final usage chunk so streamed requests are metered with real
             # token counts; the chunk is stripped again unless the client asked for it.

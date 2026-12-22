@@ -88,3 +88,36 @@ def test_inference_scope_matches_exact_endpoint(granted, endpoint, required):
         with pytest.raises(HTTPException) as exc:
             _require_scope({granted}, endpoint)
         assert exc.value.status_code == 403
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("accepted", [True, False])
+async def test_key_verification_runs_off_event_loop(monkeypatch, accepted):
+    import threading
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+    from fastapi import HTTPException
+    from src import auth, main
+
+    row = SimpleNamespace(id=7, hash="fixture", expires_at=None, ip_allowlist="",
+                          scopes="chat", user_id=None, org_id=None)
+    session = AsyncMock()
+    session.__aenter__.return_value = session
+    session.execute.return_value = Mock(scalar_one_or_none=lambda: row)
+    monkeypatch.setattr(main, "SessionLocal", lambda: session)
+    loop_thread = threading.get_ident()
+
+    def verify(value, stored):
+        assert threading.get_ident() != loop_thread
+        return value == "fixture-api-token" and stored == row.hash and accepted
+
+    monkeypatch.setattr(auth, "verify_key", verify)
+    check = auth.require_api_key(SimpleNamespace(client=None), authorization="Bearer fixture-api-token")
+    if accepted:
+        assert (await check)["key_id"] == row.id
+        session.commit.assert_awaited_once()
+    else:
+        with pytest.raises(HTTPException) as exc:
+            await check
+        assert exc.value.status_code == 401
+        session.commit.assert_not_awaited()
